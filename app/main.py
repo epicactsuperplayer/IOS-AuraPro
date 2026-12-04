@@ -15,6 +15,7 @@ import urllib.request
 from bisect import bisect_right
 
 from kivy.app import App
+from kivy.base import ExceptionHandler, ExceptionManager
 from kivy.clock import Clock
 from kivy.core.audio import SoundLoader
 from kivy.core.image import Image as CoreImage
@@ -48,6 +49,40 @@ WHITE, MUTED, GREEN = (1, 1, 1, 1), hexc("#b3b3b3"), hexc("#1db954")
 CLEAR = (0, 0, 0, 0)
 EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a", "*.aac", "*.opus")
 IMG_EXTS = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif")
+
+# ---- safety switches for native iOS features (set False to turn one off) ----
+NATIVE_AUDIO_SESSION = True     # background playback, ignores silent switch
+NATIVE_NOW_PLAYING = True       # lock-screen title / artist / progress
+NATIVE_REMOTE_COMMANDS = False  # lock-screen buttons (ObjC blocks: least stable, off by default)
+
+_ERR_LOGGED = [0]
+
+
+def log_error(tb):
+    """Append to Documents/aura_error.txt (max 20 entries) so errors are visible, never fatal."""
+    if _ERR_LOGGED[0] >= 20:
+        return
+    _ERR_LOGGED[0] += 1
+    print(tb)
+    for d in (os.path.join(os.path.expanduser("~"), "Documents"), os.getcwd()):
+        try:
+            if os.path.isdir(d):
+                with open(os.path.join(d, "aura_error.txt"), "a", encoding="utf-8") as f:
+                    f.write(time.strftime("%H:%M:%S ") + tb + "\n")
+                return
+        except Exception:
+            continue
+
+
+class SafeHandler(ExceptionHandler):
+    """Keeps the app alive when a callback raises instead of closing it."""
+
+    def handle_exception(self, inst):
+        if isinstance(inst, (KeyboardInterrupt, SystemExit)):
+            return ExceptionManager.RAISE
+        import traceback
+        log_error("".join(traceback.format_exception(type(inst), inst, inst.__traceback__)))
+        return ExceptionManager.PASS
 
 
 def art_color(name):
@@ -386,13 +421,9 @@ try:
         _HERE = os.path.dirname(os.path.abspath(__file__))
     except Exception:
         _HERE = os.getcwd()
-    _FONT_DIRS = [
-        "/System/Library/Fonts",
-        "/System/Library/Fonts/Core",
-        "/System/Library/Fonts/CoreUI",
-        "/Library/Fonts",
-        _HERE,
-    ]
+    # iOS does not allow loading its system font files; only fonts you bundle next to
+    # this script (e.g. aura_font.ttf) are used for CJK/Arabic/etc.
+    _FONT_DIRS = [_HERE]
     _SCRIPTS = [
         ("cjk", [(0x1100, 0x11FF), (0x2E80, 0xA4CF), (0xAC00, 0xD7FF), (0xF900, 0xFAFF),
                  (0xFE30, 0xFE4F), (0xFF00, 0xFFEF), (0x20000, 0x2FA1F)],
@@ -611,46 +642,74 @@ def find_lyrics(title, artist, duration):
 
 # ---------- iOS Audio Session + Lock Screen / Control Center (pyobjus) ----------
 class IOSMediaBridge:
-    """Configures AVAudioSession for iOS background playback and updates MPNowPlayingInfoCenter."""
+    """Optional native iOS features. Every call is guarded; if a previous launch died
+    while initialising them (hard native crash), they switch themselves off next time."""
 
-    def __init__(self, on_command=None):
+    def __init__(self, on_command=None, marker=""):
         self.on_command = on_command
         self.available = False
+        self.session_ok = False
         self.status = "iOS media: starting"
         self._handlers = []
+        self._marker = marker
+        self._info_center = None
+        self._cmd_center = None
+        self._NSNumber = None
+        self._NSMutableDictionary = None
+        if not (NATIVE_AUDIO_SESSION or NATIVE_NOW_PLAYING or NATIVE_REMOTE_COMMANDS):
+            self.status = "iOS media: native features off"
+            return
+        if marker and os.path.exists(marker):
+            self.status = "iOS media: off after an earlier crash (delete .native_media_trying to retry)"
+            return
         try:
-            from pyobjus import autoclass
-            from pyobjus.dylib_manager import load_framework
-            load_framework("/System/Library/Frameworks/AVFoundation.framework")
-            load_framework("/System/Library/Frameworks/MediaPlayer.framework")
-
-            AVAudioSession = autoclass("AVAudioSession")
-            session = AVAudioSession.sharedInstance()
-            session.setCategory_error_("AVAudioSessionCategoryPlayback", None)
-            session.setActive_error_(True, None)
-
-            self._info_center = autoclass("MPNowPlayingInfoCenter").defaultCenter()
-            self._cmd_center = autoclass("MPRemoteCommandCenter").sharedCommandCenter()
-            self._NSNumber = autoclass("NSNumber")
-            self._UIImage = autoclass("UIImage")
-            self._MPMediaItemArtwork = autoclass("MPMediaItemArtwork")
-            self._NSValue = autoclass("NSValue")
-            self._CGSize = autoclass("CGSize")
-
-            self._bind_remote_commands()
-            self.available = True
-            self.status = "iOS background & lock screen: ready"
+            if marker:
+                open(marker, "w").close()
+        except Exception:
+            pass
+        try:
+            self._init_native()
         except Exception as e:
             self.status = "iOS media fallback: " + str(e).replace("\n", " ")[:110]
+        try:
+            if marker and os.path.exists(marker):
+                os.remove(marker)
+        except Exception:
+            pass
+
+    def _init_native(self):
+        from pyobjus import autoclass
+        from pyobjus.dylib_manager import load_framework
+        load_framework("/System/Library/Frameworks/AVFoundation.framework")
+        load_framework("/System/Library/Frameworks/MediaPlayer.framework")
+        parts = []
+        if NATIVE_AUDIO_SESSION:
+            self.activate_session()
+            parts.append("background audio" if self.session_ok else "audio session failed")
+        if NATIVE_NOW_PLAYING:
+            self._info_center = autoclass("MPNowPlayingInfoCenter").defaultCenter()
+            self._NSNumber = autoclass("NSNumber")
+            self._NSMutableDictionary = autoclass("NSMutableDictionary")
+            self.available = True
+            parts.append("lock screen info")
+        if NATIVE_REMOTE_COMMANDS:
+            self._cmd_center = autoclass("MPRemoteCommandCenter").sharedCommandCenter()
+            self._bind_remote_commands()
+            parts.append("lock screen buttons")
+        self.status = "iOS: " + (", ".join(parts) if parts else "ready")
 
     def activate_session(self):
+        if not NATIVE_AUDIO_SESSION:
+            return False
         try:
             from pyobjus import autoclass
             session = autoclass("AVAudioSession").sharedInstance()
             session.setCategory_error_("AVAudioSessionCategoryPlayback", None)
             session.setActive_error_(True, None)
+            self.session_ok = True
         except Exception:
-            pass
+            self.session_ok = False
+        return self.session_ok
 
     def _bind_remote_commands(self):
         if not self.on_command:
@@ -661,9 +720,9 @@ class IOSMediaBridge:
             def reg(cmd, action_name):
                 def handler(event):
                     Clock.schedule_once(lambda dt, act=action_name: self.on_command(act), 0)
-                    return 0  # MPRemoteCommandHandlerStatusSuccess
+                    return 0
 
-                blk = ObjCBlock(handler, "i@")
+                blk = ObjCBlock(handler, "q@")
                 cmd.setEnabled_(True)
                 cmd.addTargetWithHandler_(blk)
                 self._handlers.append(blk)
@@ -680,24 +739,13 @@ class IOSMediaBridge:
         if not self.available:
             return
         try:
-            from pyobjus import autoclass
-            NSMutableDictionary = autoclass("NSMutableDictionary")
-            info = NSMutableDictionary.alloc().init()
+            info = self._NSMutableDictionary.alloc().init()
+            num = self._NSNumber.numberWithDouble_
             info.setObject_forKey_(title or "Aura Pro", "title")
             info.setObject_forKey_(artist or "Unknown artist", "artist")
-            info.setObject_forKey_(self._NSNumber.numberWithDouble_(max(0.0, float(length or 0.0))), "playbackDuration")
-            info.setObject_forKey_(self._NSNumber.numberWithDouble_(max(0.0, float(pos or 0.0))), "elapsedPlaybackTime")
-            info.setObject_forKey_(self._NSNumber.numberWithDouble_(1.0 if playing else 0.0), "playbackRate")
-
-            img_src = cover_path if (cover_path and os.path.exists(cover_path)) else ""
-            if img_src:
-                ui_img = self._UIImage.imageWithContentsOfFile_(img_src)
-                if ui_img is not None:
-                    sz = ui_img.size
-                    artwork = self._MPMediaItemArtwork.alloc().initWithBoundsSize_requestHandler_(sz, None)
-                    if artwork is not None:
-                        info.setObject_forKey_(artwork, "artwork")
-
+            info.setObject_forKey_(num(max(0.0, float(length or 0.0))), "playbackDuration")
+            info.setObject_forKey_(num(max(0.0, float(pos or 0.0))), "MPNowPlayingInfoPropertyElapsedPlaybackTime")
+            info.setObject_forKey_(num(1.0 if playing else 0.0), "MPNowPlayingInfoPropertyPlaybackRate")
             self._info_center.setNowPlayingInfo_(info)
         except Exception:
             pass
@@ -711,26 +759,25 @@ class IOSMediaBridge:
             pass
 
 
-# ---------- iOS Audio Engine (Kivy / CoreAudio SoundLoader on iOS) ----------
+# ---------- iOS Audio Engine (Kivy SoundLoader / AVFoundation) ----------
 class IOSAudioEngine:
-    def __init__(self, path, on_done=None, loop=False):
+    """Thin wrapper. No callbacks from audio threads: the app polls ended()/interrupted()
+    on the main thread instead, which avoids cross-thread crashes."""
+
+    def __init__(self, path, loop=False):
         self.s = SoundLoader.load(path)
         if not self.s:
-            raise RuntimeError("iOS audio loader could not open this file")
+            raise RuntimeError("iOS can't open this file (format not supported?)")
         self.saved = 0.0
         self.is_paused = False
         self.finished = False
-        self._on_done = on_done
         self._loop = bool(loop)
+        self._base = 0.0
+        self._t0 = time.time()
         self.set_loop(loop)
-        self.s.bind(on_stop=self._handle_stop)
 
-    def _handle_stop(self, *args):
-        if self.is_paused or self._loop:
-            return
-        dur = self.length()
-        if dur > 0 and self.saved >= max(0.0, dur - 0.6) and self._on_done:
-            self._on_done()
+    def _est(self):
+        return self._base + (time.time() - self._t0)
 
     def set_loop(self, flag):
         self._loop = bool(flag)
@@ -741,12 +788,18 @@ class IOSAudioEngine:
 
     def start(self):
         self.is_paused = False
+        self.saved = 0.0
+        self._base = 0.0
+        self._t0 = time.time()
         self.s.play()
 
     def pause(self):
-        self.saved = self.s.get_pos() or 0.0
+        self.saved = self.pos()
         self.is_paused = True
-        self.s.stop()
+        try:
+            self.s.stop()
+        except Exception:
+            pass
 
     def resume(self):
         self.s.play()
@@ -754,24 +807,53 @@ class IOSAudioEngine:
             self.s.seek(self.saved)
         except Exception:
             pass
+        self._base = self.saved
+        self._t0 = time.time()
         self.is_paused = False
 
     def seek(self, sec):
-        sec = max(0.0, sec)
+        sec = max(0.0, float(sec))
         self.saved = sec
+        self._base = sec
+        self._t0 = time.time()
         try:
             self.s.seek(sec)
         except Exception:
             pass
 
     def pos(self):
-        return self.saved if self.is_paused else (self.s.get_pos() or 0.0)
+        if self.is_paused:
+            return self.saved
+        try:
+            p = self.s.get_pos() or 0.0
+        except Exception:
+            p = 0.0
+        if p > 0:
+            return p
+        d = self.length()
+        e = self._est()
+        return min(e, d) if d > 0 else e
 
     def length(self):
-        return self.s.length or 0.0
+        try:
+            return float(self.s.length or 0.0)
+        except Exception:
+            return 0.0
 
     def playing(self):
-        return self.s.state == "play"
+        try:
+            return self.s.state == "play"
+        except Exception:
+            return False
+
+    def ended(self):
+        if self.is_paused or self._loop or self.playing():
+            return False
+        d = self.length()
+        return d <= 0 or self._est() >= d - 2.0
+
+    def interrupted(self):
+        return (not self.is_paused and not self._loop and not self.playing() and not self.ended())
 
     def release(self):
         self.is_paused = True
@@ -1018,6 +1100,7 @@ class AuraProIOSApp(App):
         Window.clearcolor = BG
         self.songs, self.cur = [], -1
         self.meta = {}
+        self.removed = set()
         self._img_cb = None
         self.sound, self.paused = None, False
         self.lock = threading.RLock()
@@ -1035,14 +1118,14 @@ class AuraProIOSApp(App):
         self.sm.add_widget(lib)
         self.sm.add_widget(ply)
 
-        self.media = IOSMediaBridge(self.remote)
+        self.media = IOSMediaBridge(self.remote, os.path.join(self.user_data_dir, ".native_media_trying"))
         self.status.text = self.media.status
 
         self.load_lib()
         self.scan_ios_music_folder()
         self.refresh()
         Clock.schedule_interval(self.tick, 0.3)
-        threading.Thread(target=self.watchdog, daemon=True).start()
+        Clock.schedule_interval(self.watch, 0.5)
         return self.sm
 
     def on_start(self):
@@ -1051,8 +1134,17 @@ class AuraProIOSApp(App):
         self.refresh()
 
     def on_pause(self):
-        self.refresh_now_playing()
+        try:
+            self.refresh_now_playing()
+        except Exception:
+            pass
         return True
+
+    def on_stop(self):
+        try:
+            self.drop_sound()
+        except Exception:
+            pass
 
     def on_resume(self):
         self.media.activate_session()
@@ -1071,32 +1163,82 @@ class AuraProIOSApp(App):
 
     def ios_music_dir(self):
         d = os.path.join(self.ios_documents_dir(), "Music")
-        os.makedirs(d, exist_ok=True)
+        try:
+            os.makedirs(d, exist_ok=True)
+        except Exception:
+            return self.ios_documents_dir()
         return d
 
     def ios_covers_dir(self):
         d = os.path.join(self.user_data_dir, "covers")
-        os.makedirs(d, exist_ok=True)
+        try:
+            os.makedirs(d, exist_ok=True)
+        except Exception:
+            return self.user_data_dir
         return d
 
     def scan_ios_music_folder(self):
         added = False
-        for folder in (self.ios_documents_dir(), self.ios_music_dir()):
+        folders = []
+        for f in (self.ios_documents_dir(), self.ios_music_dir()):
+            if f not in folders:
+                folders.append(f)
+        have = set(os.path.normpath(p) for p in self.songs)
+        for folder in folders:
             try:
-                for fn in sorted(os.listdir(folder)):
-                    if fn.lower().endswith(self.AUDIO):
-                        full = os.path.join(folder, fn)
-                        if os.path.isfile(full) and full not in self.songs:
-                            self.songs.append(full)
-                            added = True
+                names = sorted(os.listdir(folder))
             except Exception:
-                pass
+                continue
+            for fn in names:
+                if fn.startswith(".") or not fn.lower().endswith(self.AUDIO):
+                    continue
+                full = os.path.join(folder, fn)
+                n = os.path.normpath(full)
+                if n in have or n in self.removed or not os.path.isfile(full):
+                    continue
+                self.songs.append(full)
+                have.add(n)
+                added = True
         if added:
             self.save_lib()
 
+    def has_audio_files(self):
+        for folder in (self.ios_documents_dir(), self.ios_music_dir()):
+            try:
+                for fn in os.listdir(folder):
+                    if not fn.startswith(".") and fn.lower().endswith(self.AUDIO):
+                        return True
+            except Exception:
+                pass
+        return False
+
+    # ----- stable paths (the app folder path changes on iOS updates) -----
+    def _roots(self):
+        return [("D", self.ios_documents_dir()), ("U", self.user_data_dir)]
+
+    def enc(self, p):
+        try:
+            for tag, root in self._roots():
+                r = root.rstrip("/") + "/"
+                if p.startswith(r):
+                    return "~%s/%s" % (tag, p[len(r):])
+        except Exception:
+            pass
+        return p
+
+    def dec(self, s):
+        try:
+            if s.startswith("~") and len(s) > 3 and s[2] == "/":
+                for tag, root in self._roots():
+                    if s[1] == tag:
+                        return os.path.join(root, s[3:])
+        except Exception:
+            pass
+        return s
+
     # ----- Library screen -----
     def build_library(self):
-        box = BoxLayout(orientation="vertical", padding=(dp(16), dp(36), dp(16), dp(12)), spacing=dp(6))
+        box = BoxLayout(orientation="vertical", padding=(dp(16), dp(54), dp(16), dp(30)), spacing=dp(6))
         head = BoxLayout(size_hint_y=None, height=dp(52))
         head.add_widget(KImage(texture=logo_tex(), size_hint_x=None, width=dp(44)))
         titles = BoxLayout(orientation="vertical", padding=(dp(10), dp(6), 0, dp(6)))
@@ -1175,7 +1317,7 @@ class AuraProIOSApp(App):
 
     # ----- Now Playing screen -----
     def build_player(self):
-        box = BoxLayout(orientation="vertical", padding=(dp(22), dp(36), dp(22), dp(22)), spacing=dp(8))
+        box = BoxLayout(orientation="vertical", padding=(dp(22), dp(54), dp(22), dp(34)), spacing=dp(8))
 
         top = BoxLayout(size_hint_y=None, height=dp(44))
         back = Icon("down", size_hint_x=None, width=dp(44))
@@ -1245,19 +1387,39 @@ class AuraProIOSApp(App):
 
     def save_lib(self):
         try:
-            with open(self.lib_path(), "w", encoding="utf-8") as f:
-                json.dump({"songs": self.songs, "meta": self.meta}, f)
+            meta = {}
+            for k, v in self.meta.items():
+                v = dict(v)
+                if v.get("cover"):
+                    v["cover"] = self.enc(v["cover"])
+                meta[self.enc(k)] = v
+            data = {"songs": [self.enc(p) for p in self.songs], "meta": meta,
+                    "removed": [self.enc(p) for p in self.removed]}
+            tmp = self.lib_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, self.lib_path())
         except Exception:
             pass
 
     def load_lib(self):
+        self.removed = set()
         try:
             with open(self.lib_path(), encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, list):
                 data = {"songs": data, "meta": {}}
-            self.songs = [p for p in data.get("songs", []) if os.path.exists(p)]
-            self.meta = data.get("meta", {})
+            songs = [self.dec(p) for p in data.get("songs", [])]
+            self.songs = [p for p in songs if os.path.exists(p)]
+            self.meta = {}
+            for k, v in (data.get("meta") or {}).items():
+                v = dict(v)
+                if v.get("cover"):
+                    v["cover"] = self.dec(v["cover"])
+                    if not os.path.exists(v["cover"]):
+                        v.pop("cover")
+                self.meta[self.dec(k)] = v
+            self.removed = set(os.path.normpath(self.dec(p)) for p in data.get("removed", []))
         except Exception:
             self.songs, self.meta = [], {}
 
@@ -1268,77 +1430,59 @@ class AuraProIOSApp(App):
         return title, artist, m.get("cover", "")
 
     def remove(self, i):
+        if not (0 <= i < len(self.songs)):
+            return
         with self.lock:
             if i == self.cur:
                 self.drop_sound()
                 self.cur, self.paused = -1, False
             elif i < self.cur:
                 self.cur -= 1
+            self.removed.add(os.path.normpath(self.songs[i]))
             self.songs.pop(i)
         self.save_lib()
         self.refresh()
         self.sync_ui()
 
-    # ----- iOS File / Cover Picker -----
+    # ----- File / Cover Picker (built-in browser, no native delegate needed) -----
     def add_music(self):
         self.scan_ios_music_folder()
         self.refresh()
-        self.ios_file_picker(image=False)
+        if self.has_audio_files() or self.songs:
+            self._folder_browser_popup(image=False)
+        else:
+            self._hint_popup()
 
     def pick_image(self, cb):
         self._img_cb = cb
-        self.ios_file_picker(image=True)
+        self._folder_browser_popup(image=True)
 
     def _img_done(self, path):
         cb, self._img_cb = self._img_cb, None
         if cb:
             cb(path)
 
-    def ios_file_picker(self, image=False):
-        try:
-            from pyobjus import autoclass
-            from pyobjus.dylib_manager import load_framework
-            load_framework("/System/Library/Frameworks/UIKit.framework")
-            load_framework("/System/Library/Frameworks/UniformTypeIdentifiers.framework")
-
-            UTType = autoclass("UTType")
-            UIDocumentPickerViewController = autoclass("UIDocumentPickerViewController")
-            UIApplication = autoclass("UIApplication")
-
-            if image:
-                types = [UTType.typeWithIdentifier_("public.image")]
-            else:
-                types = [
-                    UTType.typeWithIdentifier_("public.audio"),
-                    UTType.typeWithIdentifier_("public.plain-text"),
-                ]
-
-            ns_types = autoclass("NSMutableArray").alloc().init()
-            for t in types:
-                if t is not None:
-                    ns_types.addObject_(t)
-
-            picker = UIDocumentPickerViewController.alloc().initForOpeningContentTypes_(ns_types)
-            picker.setAllowsMultipleSelection_(not image)
-            self._picker_vc = picker
-            self._picker_is_image = image
-
-            app = UIApplication.sharedApplication()
-            win = app.keyWindow
-            vc = win.rootViewController if win is not None else None
-            while vc is not None and getattr(vc, "presentedViewController", None) is not None:
-                vc = vc.presentedViewController
-            if vc is not None:
-                vc.presentViewController_animated_completion_(picker, True, None)
-                return
-        except Exception:
-            pass
-        self._folder_browser_popup(image=image)
+    def _hint_popup(self):
+        msg = ("No audio files found yet.\n\n"
+               "Copy your songs into the Aura Pro folder:\n"
+               "Files app > On My iPhone > Aura Pro\n"
+               "(or Finder / iTunes file sharing), then tap + again.\n\n"
+               "Formats iOS can play: mp3, m4a, aac, wav, flac.")
+        box = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(10))
+        l = Label(text=msg, font_size=sp(14), halign="center", valign="middle")
+        l.bind(size=lambda w, s: setattr(w, "text_size", s))
+        box.add_widget(l)
+        b = Button(text="OK", size_hint_y=None, height=dp(48), bold=True, background_normal="",
+                   background_down="", background_color=GREEN, color=BG)
+        box.add_widget(b)
+        pop = Popup(title="Add music", content=box, size_hint=(0.92, 0.55))
+        b.bind(on_release=lambda *_: pop.dismiss())
+        pop.open()
 
     def _folder_browser_popup(self, image=False):
         start = self.ios_documents_dir()
         filters = list(IMG_EXTS) if image else list(EXTS) + ["*.lrc", "*.txt"]
-        fc = FileChooserListView(path=start, multiselect=not image, filters=filters)
+        fc = FileChooserListView(path=start, rootpath=start, multiselect=not image, filters=filters)
         box = BoxLayout(orientation="vertical", spacing=dp(6))
         box.add_widget(fc)
         row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(6))
@@ -1400,6 +1544,8 @@ class AuraProIOSApp(App):
         if not sel:
             return
         for p in sel:
+            if p:
+                self.removed.discard(os.path.normpath(p))
             if p and p not in self.songs:
                 self.songs.append(p)
         self.save_lib()
@@ -1519,9 +1665,7 @@ class AuraProIOSApp(App):
         errs = []
         try:
             holder = {}
-            eng = IOSAudioEngine(path, loop=self.repeat_on,
-                                 on_done=lambda h=holder: self.on_track_end(h.get("e")))
-            holder["e"] = eng
+            eng = IOSAudioEngine(path, loop=self.repeat_on)
             return eng, errs
         except Exception as e:
             errs.append("IOSAudioEngine: %s" % str(e).replace("\n", " ")[:160])
@@ -1543,7 +1687,12 @@ class AuraProIOSApp(App):
                 self.play_error = ("Can't play this file", "\n".join(errs))
                 return False
             self.sound, self.cur, self.paused = eng, i, False
-            eng.start()
+            try:
+                eng.start()
+            except Exception as e:
+                self.drop_sound()
+                self.play_error = ("Can't play this file", str(e).replace("\n", " ")[:160])
+                return False
             self.started = time.time()
             return True
 
@@ -1607,7 +1756,7 @@ class AuraProIOSApp(App):
             self.sync_ui()
 
     def step(self, d):
-        if self.step_audio(d):
+        if self.step_audio(d) or self.play_error:
             self.after_play()
 
     def seek(self, frac):
@@ -1634,7 +1783,8 @@ class AuraProIOSApp(App):
                 Clock.schedule_once(lambda dt: self._after_restart(), 0)
                 return
             eng.finished = True
-            if self.step_audio(1):
+            ok = self.step_audio(1)
+            if ok or self.play_error:
                 Clock.schedule_once(lambda dt: self.after_play(), 0)
 
     def _after_restart(self):
@@ -1643,18 +1793,30 @@ class AuraProIOSApp(App):
         self.mini_line.frac = 0
         self.refresh_now_playing()
 
-    def watchdog(self):
-        while True:
-            time.sleep(0.5)
-            try:
-                with self.lock:
-                    s = self.sound
-                    if s and not self.paused and time.time() - self.started > 1.0 and not s.playing():
-                        self.on_track_end(s)
-            except Exception:
-                pass
+    def watch(self, dt):
+        """Main-thread poll (replaces the old background thread)."""
+        changed = False
+        try:
+            with self.lock:
+                s = self.sound
+                if not s or self.paused or time.time() - self.started <= 1.0:
+                    return
+                if s.ended():
+                    self.on_track_end(s)
+                elif s.interrupted():
+                    s.saved = s.pos()
+                    s.is_paused = True
+                    self.paused = True
+                    changed = True
+        except Exception:
+            pass
+        if changed:
+            self.sync_ui()
 
     def remote(self, action):
+        Clock.schedule_once(lambda dt: self._remote_main(action), 0)
+
+    def _remote_main(self, action):
         try:
             with self.lock:
                 changed = False
@@ -1670,7 +1832,10 @@ class AuraProIOSApp(App):
                         changed = self.toggle_audio()
                 elif action == "TOGGLE":
                     changed = self.toggle_audio()
-            Clock.schedule_once(lambda dt: self.after_play() if changed else self.sync_ui(), 0)
+            if changed:
+                self.after_play()
+            else:
+                self.sync_ui()
         except Exception as e:
             self.media.status = "Remote command error: " + str(e)[:120]
 
@@ -1830,19 +1995,9 @@ class AuraProIOSApp(App):
 
 if __name__ == "__main__":
     try:
+        ExceptionManager.add_handler(SafeHandler())
         AuraProIOSApp().run()
     except Exception:
         import traceback
-        tb = traceback.format_exc()
-        print(tb)
-        fallback_dir = os.path.expanduser("~/Documents")
-        for d in (fallback_dir if os.path.isdir(fallback_dir) else "", os.getcwd()):
-            if not d:
-                continue
-            try:
-                with open(os.path.join(d, "aura_error.txt"), "w", encoding="utf-8") as f:
-                    f.write(tb)
-                break
-            except Exception:
-                continue
+        log_error(traceback.format_exc())
         raise
