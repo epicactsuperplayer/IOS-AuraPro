@@ -1,0 +1,63 @@
+name: Build iOS (unsigned ipa)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build tools
+        run: |
+          brew install autoconf automake libtool pkg-config
+          pip install kivy-ios "cython<3"
+
+      - name: Build Kivy toolchain (slow the first time)
+        run: toolchain build python3 kivy plyer
+
+      - name: Create Xcode project
+        run: toolchain create aura "$GITHUB_WORKSPACE/app"
+
+      - name: Patch Info.plist (Files access + background audio)
+        run: |
+          PL=$(find aura-ios -maxdepth 1 -name "*Info.plist" | head -n1)
+          echo "Using $PL"
+          PB=/usr/libexec/PlistBuddy
+          $PB -c "Add :UIFileSharingEnabled bool true" "$PL" || $PB -c "Set :UIFileSharingEnabled true" "$PL"
+          $PB -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PL" || $PB -c "Set :LSSupportsOpeningDocumentsInPlace true" "$PL"
+          $PB -c "Add :UIBackgroundModes array" "$PL" || true
+          $PB -c "Add :UIBackgroundModes:0 string audio" "$PL" || true
+          $PB -c "Print" "$PL"
+
+      - name: Build unsigned app
+        working-directory: aura-ios
+        run: |
+          xcodebuild -project aura.xcodeproj -scheme aura -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .ipa
+        run: |
+          APP=$(find aura-ios/build/Build/Products -name "*.app" -maxdepth 3 | head -n1)
+          echo "Found $APP"
+          mkdir Payload && cp -R "$APP" Payload/
+          zip -qr aura.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aura-ipa
+          path: aura.ipa
+
+      - name: Upload build log on failure
+        if: failure()
+        run: echo "Build failed - open the failed step above and copy the red error lines."
