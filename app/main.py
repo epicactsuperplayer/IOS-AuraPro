@@ -329,7 +329,6 @@ def tex_of(path):
 
 
 def crop_coords(tex):
-    # centre-crop a texture to a square so pictures are not stretched
     w, h = tex.size
     cu0, cu1, cv0, cv1 = 0.0, 1.0, 0.0, 1.0
     if w and h:
@@ -382,11 +381,9 @@ def fmt(sec):
 
 
 # ---------- fonts for every language (Chinese, Japanese, Korean, Arabic, Thai, Hindi ...) ----------
-MULTILANG = True      # set to False to switch the language fonts off completely
+MULTILANG = True
 
 try:
-    # Kivy's default font only has Latin/Greek/Cyrillic. Android ships Noto fonts for the rest, so
-    # every label / text box switches to the right system font as soon as its text needs one.
     try:
         _HERE = os.path.dirname(os.path.abspath(__file__))
     except Exception:
@@ -446,9 +443,10 @@ try:
     _FONT_OFF = not MULTILANG
     try:
         if _G_OFF and os.path.exists(_G_OFF):
-            _FONT_OFF = True                      # delete the .aura_font_off file to switch fonts back on
-        elif _G_TRY and os.path.exists(_G_TRY):   # last run never reached "all fine" -> switch off
-            open(_G_OFF, "w").write("fonts disabled after a crash")
+            _FONT_OFF = True
+        elif _G_TRY and os.path.exists(_G_TRY):
+            with open(_G_OFF, "w") as f:
+                f.write("fonts disabled after a crash")
             os.remove(_G_TRY)
             _FONT_OFF = True
     except Exception:
@@ -458,8 +456,9 @@ try:
     def _guard_begin():
         try:
             if _G_TRY and not os.path.exists(_G_TRY):
-                open(_G_TRY, "w").write("1")
-                Clock.schedule_once(_guard_end, 8)   # survived 8 s with the font -> all good
+                with open(_G_TRY, "w") as f:
+                    f.write("1")
+                Clock.schedule_once(_guard_end, 8)
         except Exception:
             pass
 
@@ -481,12 +480,11 @@ try:
                             _FONT_FILES.append(os.path.join(d, f))
                 except Exception:
                     pass
-            _FONT_FILES.append("")           # marks "scanned"
+            _FONT_FILES.append("")
         return _FONT_FILES
 
 
     def _font_ok(path):
-        """only accept a font that really renders; a broken font must never stop the app"""
         try:
             from kivy.core.text import Label as CoreLabel
             lab = CoreLabel(text="A", font_name=path, font_size=14)
@@ -502,7 +500,7 @@ try:
         found = None
         files = _font_files()
         cands = []
-        for f in files:                       # your own font next to the script wins
+        for f in files:
             if f and os.path.basename(f).lower().startswith(("aura_font", "font.")):
                 cands.append(f)
         for pat in pats:
@@ -524,7 +522,6 @@ try:
 
 
     def font_for(text):
-        """path of a system font if `text` needs one, else None (= default font)"""
         if not text or _FONT_OFF:
             return None
         if text in _FONT_CACHE:
@@ -532,7 +529,7 @@ try:
         res = None
         for ch in text:
             o = ord(ch)
-            if o < 0x530 or 0x1E00 <= o < 0x2C00 or o >= 0x1F000 and o < 0x20000:
+            if o < 0x530 or 0x1E00 <= o < 0x2C00 or 0x1F000 <= o < 0x20000:
                 continue
             if 0x1DC0 <= o < 0x1E00:
                 continue
@@ -567,13 +564,12 @@ try:
         return _orig_texture_update(self, *a)
 
 
-    _texture_update.__name__ = "texture_update"      # Kivy's clock looks the method up by name
+    _texture_update.__name__ = "texture_update"
     _texture_update.__qualname__ = "Label.texture_update"
     Label.texture_update = _texture_update
 
 
     def multilang_input(ti):
-        """make a TextInput show/typed CJK etc. correctly"""
         def upd(w, v):
             try:
                 cur = w.font_name
@@ -586,7 +582,7 @@ try:
         ti.bind(text=upd)
         upd(ti, ti.text)
         return ti
-except Exception:      # the player must always start, whatever happens with fonts
+except Exception:
     def font_for(text):
         return None
 
@@ -595,7 +591,10 @@ except Exception:      # the player must always start, whatever happens with fon
 
 
 # ---------- automatic lyrics (LRCLIB: free, synced, no account) ----------
-_JUNK = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]|[\u3010\uff08\u300c\u300e\u300a\u3008][^\u3011\uff09\u300d\u300f\u300b\u3009]*[\u3011\uff09\u300d\u300f\u300b\u3009]|\b(official|lyrics?|video|audio|hd|hq|4k|slowed|reverb|sped up|nightcore)\b.*$", re.I)
+_JUNK = re.compile(
+    r"[\(\[\{][^\)\]\}]*[\)\]\}]|[\u3010\uff08\u300c\u300e\u300a\u3008][^\u3011\uff09\u300d\u300f\u300b\u3009]*[\u3011\uff09\u300d\u300f\u300b\u3009]|\b(official|lyrics?|video|audio|hd|hq|4k|slowed|reverb|sped up|nightcore)\b.*$",
+    re.I,
+)
 
 
 def clean_name(t):
@@ -612,8 +611,10 @@ def _http_json(url):
 
 
 def find_lyrics(title, artist, duration):
-    """returns (kind, text) with kind 'lrc' or 'txt', or None"""
-    t, a = clean_name(title), clean_name(artist)
+    t = clean_name(title) or (title or "").strip()
+    a = clean_name(artist)
+    if not t:
+        return None
     if a.lower() in ("unknown artist", "unknown", ""):
         a = ""
     base = "https://lrclib.net/api/"
@@ -649,7 +650,7 @@ def find_lyrics(title, artist, duration):
     for fn in tries:
         try:
             res = fn()
-        except Exception as e:      # 404 = not found, network errors = try next / report
+        except Exception as e:
             last_err = e
             continue
         hit = pick(res if isinstance(res, list) else [res])
@@ -671,11 +672,10 @@ class AndroidEngine:
         self.mp.setDataSource(path)
         self.mp.prepare()
         self.finished = False
-        self._on_done = on_done
         self._done = None
         try:
             act = autoclass("org.kivy.android.PythonActivity").mActivity
-            self.mp.setWakeMode(act, 1)          # PARTIAL_WAKE_LOCK: keep playing with screen off
+            self.mp.setWakeMode(act, 1)
         except Exception:
             pass
         self.set_loop(loop)
@@ -683,15 +683,12 @@ class AndroidEngine:
             try:
                 from jnius import PythonJavaClass, java_method
 
-                eng_ref = self
-
                 class Done(PythonJavaClass):
                     __javainterfaces__ = ["android/media/MediaPlayer$OnCompletionListener"]
 
                     @java_method("(Landroid/media/MediaPlayer;)V")
                     def onCompletion(self, mp):
-                        if eng_ref._on_done and not eng_ref.finished:
-                            eng_ref._on_done(eng_ref)
+                        on_done()
 
                 self._done = Done()
                 self.mp.setOnCompletionListener(self._done)
@@ -699,7 +696,6 @@ class AndroidEngine:
                 self._done = None
 
     def set_loop(self, flag):
-        # native looping: MediaPlayer restarts the track itself, no gap / no rebuild
         self.mp.setLooping(bool(flag))
 
     def start(self):
@@ -724,13 +720,14 @@ class AndroidEngine:
         return bool(self.mp.isPlaying())
 
     def release(self):
-        self.finished = True
-        self._on_done = None
         try:
             self.mp.stop()
         except Exception:
             pass
-        self.mp.release()
+        try:
+            self.mp.release()
+        except Exception:
+            pass
 
 
 class KivyEngine:
@@ -741,23 +738,17 @@ class KivyEngine:
         self.saved = 0.0
         self.is_paused = False
         self.finished = False
-        self._loop = bool(loop)
         self._on_done = on_done
-        self.set_loop(self._loop)
-        if on_done and hasattr(self.s, "bind"):
-            try:
-                self.s.bind(on_stop=self._handle_stop)
-            except Exception:
-                pass
+        self._loop = bool(loop)
+        self.set_loop(loop)
+        self.s.bind(on_stop=self._handle_stop)
 
-    def _handle_stop(self, *_):
-        if self.finished or self.is_paused or self._loop:
+    def _handle_stop(self, *args):
+        if self.is_paused or self._loop:
             return
-        length = self.length()
-        pos = self.pos()
-        if length <= 0 or pos >= max(0.0, length - 0.8):
-            if self._on_done:
-                self._on_done(self)
+        dur = self.length()
+        if dur > 0 and self.saved >= max(0.0, dur - 0.6) and self._on_done:
+            self._on_done()
 
     def set_loop(self, flag):
         self._loop = bool(flag)
@@ -776,12 +767,12 @@ class KivyEngine:
         self.s.stop()
 
     def resume(self):
-        self.is_paused = False
         self.s.play()
         try:
             self.s.seek(self.saved)
         except Exception:
             pass
+        self.is_paused = False
 
     def seek(self, sec):
         sec = max(0.0, sec)
@@ -801,16 +792,18 @@ class KivyEngine:
         return self.s.state == "play"
 
     def release(self):
-        self.finished = True
-        self._on_done = None
+        self.is_paused = True
         try:
             self.s.stop()
+        except Exception:
+            pass
+        try:
             self.s.unload()
         except Exception:
             pass
 
 
-# ---------- notification with media buttons (like the Spotify one) ----------
+# ---------- notification with media buttons ----------
 class Notifier:
     ACTS = ("com.pocket.player.PREV", "com.pocket.player.PLAY", "com.pocket.player.NEXT")
 
@@ -915,14 +908,13 @@ class Notifier:
             f.addAction(a)
         try:
             if self.sdk >= 33:
-                self.act.registerReceiver(self._recv, f, 4)   # 4 = RECEIVER_NOT_EXPORTED
+                self.act.registerReceiver(self._recv, f, 4)
             else:
                 self.act.registerReceiver(self._recv, f)
         except Exception:
             self.act.registerReceiver(self._recv, f)
 
     def _bitmap(self, path):
-        """cover picture (or the Aura logo) as a 256x256 square Bitmap for the notification"""
         key = path or "__logo__"
         if key in self._bmp:
             return self._bmp[key]
@@ -944,11 +936,12 @@ class Notifier:
             opts2 = BF.Options()
             opts2.inSampleSize = max(1, side // 512)
             raw = BF.decodeFile(src, opts2)
-            if raw is not None:
-                w, h = raw.getWidth(), raw.getHeight()
-                sq = min(w, h)
-                crop = Bitmap.createBitmap(raw, (w - sq) // 2, (h - sq) // 2, sq, sq)
-                bmp = Bitmap.createScaledBitmap(crop, 256, 256, True)
+            if raw is None:
+                raise RuntimeError("decodeFile returned None")
+            w, h = raw.getWidth(), raw.getHeight()
+            sq = min(w, h)
+            crop = Bitmap.createBitmap(raw, (w - sq) // 2, (h - sq) // 2, sq, sq)
+            bmp = Bitmap.createScaledBitmap(crop, 256, 256, True)
         except Exception as e:
             self.status = "Cover error: " + str(e).replace("\n", " ")[:120]
         if len(self._bmp) > 12:
@@ -1010,14 +1003,13 @@ class Notifier:
             self.status = "Notification error: " + str(e).replace("\n", " ")[:240]
 
     def _add_action(self, b, icon, label, pi):
-        """pyjnius can't always pick the right addAction overload, so try several."""
         errs = []
-        try:                                   # classic int-icon overload
+        try:
             b.addAction(icon, label, pi)
             return
         except Exception as e:
             errs.append(str(e)[:60])
-        try:                                   # modern overload: Icon + Notification.Action
+        try:
             from jnius import autoclass
             Icon = autoclass("android.graphics.drawable.Icon")
             AB = autoclass("android.app.Notification$Action$Builder")
@@ -1099,7 +1091,7 @@ class ProgressLine(Widget):
             Color(1, 1, 1, 0.2)
             Rectangle(pos=self.pos, size=self.size)
             Color(*GREEN)
-            Rectangle(pos=self.pos, size=(self.width * max(0.0, min(1.0, self.frac)), self.height))
+            Rectangle(pos=self.pos, size=(self.width * self.frac, self.height))
 
 
 class Icon(ButtonBehavior, Widget):
@@ -1229,13 +1221,10 @@ class SeekBar(Slider):
         return super().on_touch_down(touch)
 
     def on_touch_up(self, touch):
-        res = super().on_touch_up(touch)
         if self.dragging:
             self.dragging = False
-            app = App.get_running_app()
-            if app:
-                app.seek(max(0.0, min(1.0, float(self.value))))
-        return res
+            App.get_running_app().seek(self.value)
+        return super().on_touch_up(touch)
 
 
 def lbl(text, size=16, color=WHITE, bold=False, halign="left", **kw):
@@ -1313,7 +1302,7 @@ class PocketPlayer(App):
             pass
 
     def on_pause(self):
-        return True      # keep running (and playing) when you switch apps
+        return True
 
     def on_resume(self):
         pass
@@ -1348,7 +1337,6 @@ class PocketPlayer(App):
         self.status = lbl("", 10, MUTED, size_hint_y=None, height=dp(16))
         box.add_widget(self.status)
 
-        # mini player
         self.mini = TapCard(orientation="vertical", size_hint_y=None, height=0, opacity=0,
                             bg=CARD, radius=dp(8), disabled=True)
         row = BoxLayout(padding=(dp(8), dp(8)), spacing=dp(10))
@@ -1379,8 +1367,7 @@ class PocketPlayer(App):
     def make_row(self, i, path):
         nm, artist, cover = self.info(path)
         tex = tex_of(cover)
-        with self.lock:
-            on = (i == self.cur)
+        on = (i == self.cur)
         row = TapCard(orientation="horizontal", size_hint_y=None, height=dp(64),
                       spacing=dp(12), padding=(0, dp(6)), bg=CLEAR, radius=dp(6))
         art = ArtBox(text="" if tex else (nm[:1].upper() or "?"), bold=True, font_size=sp(20),
@@ -1398,11 +1385,9 @@ class PocketPlayer(App):
 
     def refresh(self):
         self.grid.clear_widgets()
-        with self.lock:
-            songs = list(self.songs)
-        for i, p in enumerate(songs):
+        for i, p in enumerate(self.songs):
             self.grid.add_widget(self.make_row(i, p))
-        n = len(songs)
+        n = len(self.songs)
         self.count_lbl.text = ("%d song%s" % (n, "" if n == 1 else "s")) if n else "No songs yet. Tap + to add music"
 
     # ----- Now Playing screen -----
@@ -1477,10 +1462,8 @@ class PocketPlayer(App):
 
     def save_lib(self):
         try:
-            with self.lock:
-                payload = {"songs": list(self.songs), "meta": dict(self.meta)}
             with open(self.lib_path(), "w", encoding="utf-8") as f:
-                json.dump(payload, f)
+                json.dump({"songs": self.songs, "meta": self.meta}, f)
         except Exception:
             pass
 
@@ -1490,24 +1473,19 @@ class PocketPlayer(App):
                 data = json.load(f)
             if isinstance(data, list):
                 data = {"songs": data, "meta": {}}
-            with self.lock:
-                self.songs = [p for p in data.get("songs", []) if os.path.exists(p)]
-                self.meta = data.get("meta", {})
+            self.songs = [p for p in data.get("songs", []) if os.path.exists(p)]
+            self.meta = data.get("meta", {})
         except Exception:
-            with self.lock:
-                self.songs, self.meta = [], {}
+            self.songs, self.meta = [], {}
 
     def info(self, path):
-        with self.lock:
-            m = dict(self.meta.get(path, {}))
+        m = self.meta.get(path, {})
         title = m.get("title") or os.path.splitext(os.path.basename(path))[0]
         artist = m.get("artist") or "Unknown artist"
         return title, artist, m.get("cover", "")
 
     def remove(self, i):
         with self.lock:
-            if not (0 <= i < len(self.songs)):
-                return
             if i == self.cur:
                 self.drop_sound()
                 self.cur, self.paused = -1, False
@@ -1588,7 +1566,7 @@ class PocketPlayer(App):
         if image:
             intent.setType("image/*")
         else:
-            intent.setType("*/*")   # lets you also tick a .lrc lyrics file next to the song
+            intent.setType("*/*")
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
         if not getattr(self, "_listener", None):
             self._register_listener(PythonActivity, act)
@@ -1597,7 +1575,7 @@ class PocketPlayer(App):
     def _on_result(self, request, result, data):
         if request not in (self.REQ, self.REQ_IMG):
             return
-        if result != -1 or data is None:      # -1 = RESULT_OK
+        if result != -1 or data is None:
             return
         uris = []
         clip = data.getClipData()
@@ -1656,7 +1634,6 @@ class PocketPlayer(App):
 
     def start_dir(self):
         if IS_IOS:
-            # app sandbox: Documents is where Files-app / iTunes-shared audio lands
             d = os.path.join(os.path.expanduser("~"), "Documents")
             return d if os.path.isdir(d) else self.user_data_dir
         start = "/storage/emulated/0"
@@ -1715,14 +1692,12 @@ class PocketPlayer(App):
     def picked(self, sel):
         if not sel:
             return
-        with self.lock:
-            for p in sel:
-                if p and p not in self.songs:
-                    self.songs.append(p)
-            should_autoplay = self.cur < 0 and bool(self.songs)
+        for p in sel:
+            if p and p not in self.songs:
+                self.songs.append(p)
         self.save_lib()
         self.refresh()
-        if should_autoplay:
+        if self.cur < 0 and self.songs:
             self.play(0)
 
     def fallback_picker(self, why=""):
@@ -1753,12 +1728,9 @@ class PocketPlayer(App):
 
     # ----- edit picture / name / creator -----
     def apply_info(self):
-        with self.lock:
-            idx = self.cur
-            songs = list(self.songs)
-        if not (0 <= idx < len(songs)):
+        if not (0 <= self.cur < len(self.songs)):
             return
-        t, a, c = self.info(songs[idx])
+        t, a, c = self.info(self.songs[self.cur])
         tex = tex_of(c)
         self.title_lbl.text = t
         self.sub_lbl.text = a
@@ -1771,15 +1743,11 @@ class PocketPlayer(App):
         self.aura.set_image(tex)
 
     def open_editor(self):
-        with self.lock:
-            idx = self.cur
-            songs = list(self.songs)
-        if not (0 <= idx < len(songs)):
+        if not (0 <= self.cur < len(self.songs)):
             return
-        path = songs[idx]
+        path = self.songs[self.cur]
         title, artist, cover = self.info(path)
-        with self.lock:
-            m = dict(self.meta.get(path, {}))
+        m = self.meta.get(path, {})
         state = {"cover": cover}
         default_name = os.path.splitext(os.path.basename(path))[0]
 
@@ -1840,11 +1808,10 @@ class PocketPlayer(App):
                 entry["artist"] = a
             if state["cover"]:
                 entry["cover"] = state["cover"]
-            with self.lock:
-                if entry:
-                    self.meta[path] = entry
-                else:
-                    self.meta.pop(path, None)
+            if entry:
+                self.meta[path] = entry
+            else:
+                self.meta.pop(path, None)
             self.save_lib()
             self.refresh()
             self.apply_info()
@@ -1860,27 +1827,26 @@ class PocketPlayer(App):
     # ----- playback -----
     def drop_sound(self):
         with self.lock:
-            s = self.sound
+            if self.sound:
+                try:
+                    self.sound.release()
+                except Exception:
+                    pass
             self.sound = None
-        if s:
-            try:
-                s.release()
-            except Exception:
-                pass
 
     def make_engine(self, path):
         errs = []
-        with self.lock:
-            loop_flag = self.repeat_on
         for cls in ((AndroidEngine, KivyEngine) if IS_ANDROID else (KivyEngine,)):
             try:
-                eng = cls(path, loop=loop_flag, on_done=self.on_track_end)
+                holder = {}
+                eng = cls(path, loop=self.repeat_on,
+                          on_done=lambda h=holder: self.on_track_end(h.get("e")))
+                holder["e"] = eng
                 return eng, errs
             except Exception as e:
                 errs.append("%s: %s" % (cls.__name__, str(e).replace("\n", " ")[:160]))
         return None, errs
 
-    # ---- audio-only operations (safe from any thread, never touch widgets) ----
     def play_audio(self, i):
         with self.lock:
             if not (0 <= i < len(self.songs)):
@@ -1890,39 +1856,20 @@ class PocketPlayer(App):
             if not os.path.exists(p):
                 self.play_error = ("File not found", p)
                 return False
-            old_sound = self.sound
-            self.sound = None
-        if old_sound:
-            try:
-                old_sound.release()
-            except Exception:
-                pass
-        eng, errs = self.make_engine(p)
-        if not eng:
-            with self.lock:
+            self.drop_sound()
+            eng, errs = self.make_engine(p)
+            if not eng:
                 self.play_error = ("Can't play this file", "\n".join(errs))
-            return False
-        with self.lock:
-            if not (0 <= i < len(self.songs)) or self.songs[i] != p:
-                eng.release()
                 return False
             self.sound, self.cur, self.paused = eng, i, False
             eng.start()
             self.started = time.time()
-        return True
+            return True
 
     def toggle_audio(self):
-        """returns True if a different track was started"""
         with self.lock:
             if not self.sound:
-                has_songs = bool(self.songs)
-            else:
-                has_songs = False
-        if not self.sound and has_songs:
-            return self.play_audio(0)
-        with self.lock:
-            if not self.sound:
-                return False
+                return bool(self.songs) and self.play_audio(0)
             if self.paused:
                 self.sound.resume()
                 self.started = time.time()
@@ -1934,40 +1881,29 @@ class PocketPlayer(App):
 
     def step_audio(self, d):
         with self.lock:
-            n = len(self.songs)
-            if not n:
+            if not self.songs:
                 return False
             if self.shuffle_on:
-                idx = random.randrange(n)
-            else:
-                idx = (self.cur + d) % n
-        return self.play_audio(idx)
+                return self.play_audio(random.randrange(len(self.songs)))
+            return self.play_audio((self.cur + d) % len(self.songs))
 
     def notify_now(self):
         with self.lock:
-            s = self.sound
-            idx = self.cur
-            songs = list(self.songs)
-            paused = self.paused
-        if s is None or not (0 <= idx < len(songs)):
-            return
-        t, a, c = self.info(songs[idx])
-        self.notifier.show(t, "Aura Pro - " + a, not paused, c)
+            if self.sound is None or not (0 <= self.cur < len(self.songs)):
+                return
+            t, a, c = self.info(self.songs[self.cur])
+            playing = not self.paused
+        self.notifier.show(t, "Aura Pro - " + a, playing, c)
 
-    # ---- UI-side wrappers (main thread) ----
     def after_play(self):
-        with self.lock:
-            err = self.play_error
-            idx = self.cur
-            songs = list(self.songs)
-        if err:
-            self.title_lbl.text = err[0]
-            self.set_lyrics_text(err[1])
+        if self.play_error:
+            self.title_lbl.text = self.play_error[0]
+            self.set_lyrics_text(self.play_error[1])
             return
-        if not (0 <= idx < len(songs)):
+        if not (0 <= self.cur < len(self.songs)):
             return
         self.apply_info()
-        self.load_lyrics(songs[idx])
+        self.load_lyrics(self.songs[self.cur])
         self.refresh()
         self.sync_ui()
 
@@ -1989,18 +1925,11 @@ class PocketPlayer(App):
             self.after_play()
 
     def seek(self, frac):
-        frac = max(0.0, min(1.0, float(frac)))
         with self.lock:
-            s = self.sound
-        if s:
-            length = s.length()
-            if length > 0:
-                s.seek(frac * length)
+            if self.sound and self.sound.length() > 0:
+                self.sound.seek(frac * self.sound.length())
 
-    # ---- track end (Java listener thread, Kivy stop callback, watchdog thread) ----
     def on_track_end(self, eng):
-        need_ui_restart = False
-        need_ui_after_play = False
         with self.lock:
             if eng is None or eng is not self.sound or eng.finished or self.paused:
                 return
@@ -2010,23 +1939,18 @@ class PocketPlayer(App):
                 try:
                     eng.seek(0)
                     eng.start()
-                    self.started = time.time()
-                    need_ui_restart = True
                 except Exception:
-                    eng.finished = True
-                    if self.play_audio(self.cur):
-                        need_ui_after_play = True
-            else:
-                eng.finished = True
-                if self.step_audio(1):
-                    need_ui_after_play = True
-
-        if need_ui_restart:
-            self.notify_now()
-            Clock.schedule_once(lambda dt: self._after_restart(), 0)
-        elif need_ui_after_play:
-            self.notify_now()
-            Clock.schedule_once(lambda dt: self.after_play(), 0)
+                    self.play_audio(self.cur)
+                    self.notify_now()
+                    Clock.schedule_once(lambda dt: self.after_play(), 0)
+                    return
+                self.started = time.time()
+                Clock.schedule_once(lambda dt: self._after_restart(), 0)
+                return
+            eng.finished = True
+            if self.step_audio(1):
+                self.notify_now()
+                Clock.schedule_once(lambda dt: self.after_play(), 0)
 
     def _after_restart(self):
         self.last_line = -1
@@ -2034,53 +1958,44 @@ class PocketPlayer(App):
         self.mini_line.frac = 0
 
     def watchdog(self):
-        # independent of Kivy's clock, so next song / repeat also work with the screen off
         while True:
             time.sleep(0.5)
             try:
                 with self.lock:
                     s = self.sound
-                    paused = self.paused
-                    started = self.started
-                if s and not paused and not s.finished and time.time() - started > 1.0 and not s.playing():
-                    self.on_track_end(s)
+                    if s and not self.paused and time.time() - self.started > 1.0 and not s.playing():
+                        self.on_track_end(s)
             except Exception:
                 pass
 
     def remote(self, action):
-        """notification buttons: handled directly, no waiting for the UI"""
         try:
-            if not action:
-                return
-            changed = False
-            if action.endswith("PREV"):
-                changed = self.step_audio(-1)
-            elif action.endswith("NEXT"):
-                changed = self.step_audio(1)
-            elif action.endswith("PLAY"):
-                changed = self.toggle_audio()
+            with self.lock:
+                changed = False
+                if action.endswith("PREV"):
+                    changed = self.step_audio(-1)
+                elif action.endswith("NEXT"):
+                    changed = self.step_audio(1)
+                elif action.endswith("PLAY"):
+                    changed = self.toggle_audio()
             self.notify_now()
             Clock.schedule_once(lambda dt: self.after_play() if changed else self.sync_ui(), 0)
         except Exception as e:
             self.notifier.status = "Button error: " + str(e)[:120]
 
     def flip_shuffle(self):
-        with self.lock:
-            self.shuffle_on = not self.shuffle_on
-            on = self.shuffle_on
-        self.b_shuf.color = list(GREEN if on else MUTED)
+        self.shuffle_on = not self.shuffle_on
+        self.b_shuf.color = list(GREEN if self.shuffle_on else MUTED)
 
     def flip_repeat(self):
+        self.repeat_on = not self.repeat_on
+        self.b_rep.color = list(GREEN if self.repeat_on else MUTED)
         with self.lock:
-            self.repeat_on = not self.repeat_on
-            on = self.repeat_on
-            s = self.sound
-        self.b_rep.color = list(GREEN if on else MUTED)
-        if s:
-            try:
-                s.set_loop(on)     # takes effect instantly, no interruption
-            except Exception:
-                pass
+            if self.sound:
+                try:
+                    self.sound.set_loop(self.repeat_on)
+                except Exception:
+                    pass
 
     def sync_ui(self):
         with self.lock:
@@ -2101,21 +2016,19 @@ class PocketPlayer(App):
     def tick(self, dt):
         with self.lock:
             s = self.sound
-            paused = self.paused
-        if not s or paused:
-            return
-        try:
-            pos, length = s.pos(), s.length()
-            self.t_cur.text = fmt(pos)
-            self.t_dur.text = fmt(length)
-            if length > 0:
-                frac = max(0.0, min(1.0, pos / length))
-                self.mini_line.frac = frac
-                if not self.seekbar.dragging:
-                    self.seekbar.value = frac
-            self.sync_lyrics(pos)
-        except Exception:
-            pass
+            if not s or self.paused:
+                return
+            try:
+                pos, length = s.pos(), s.length()
+            except Exception:
+                return
+        self.t_cur.text = fmt(pos)
+        self.t_dur.text = fmt(length)
+        if length > 0:
+            self.mini_line.frac = min(1.0, pos / length)
+            if not self.seekbar.dragging:
+                self.seekbar.value = min(1.0, pos / length)
+        self.sync_lyrics(pos)
 
     # ----- lyrics -----
     def _lyr_height(self, *a):
@@ -2150,7 +2063,6 @@ class PocketPlayer(App):
 
     def load_lyrics(self, path):
         self.lines, self.times, self.last_line = [], [], -1
-        # 1) your own .lrc/.txt next to the song, 2) lyrics downloaded earlier
         self.times, self.lines = self._read_lyrics_files(
             [os.path.splitext(path)[0], self.lyr_cache_base(path)])
         self.lyr_scroll.scroll_y = 1
@@ -2166,12 +2078,11 @@ class PocketPlayer(App):
 
     def fetch_lyrics(self, path):
         title, artist, _ = self.info(path)
-        try:
-            with self.lock:
-                s = self.sound
-            dur = s.length() if s else 0
-        except Exception:
-            dur = 0
+        with self.lock:
+            try:
+                dur = self.sound.length() if self.sound else 0
+            except Exception:
+                dur = 0
         base = self.lyr_cache_base(path)
 
         def work():
@@ -2193,11 +2104,10 @@ class PocketPlayer(App):
         threading.Thread(target=work, daemon=True).start()
 
     def _current_path(self):
-        with self.lock:
-            return self.songs[self.cur] if 0 <= self.cur < len(self.songs) else None
+        return self.songs[self.cur] if 0 <= self.cur < len(self.songs) else None
 
     def _lyrics_ready(self, path):
-        if self._current_path() == path:       # ignore if you already skipped to another song
+        if self._current_path() == path:
             self.load_lyrics(path)
 
     def _lyrics_failed(self, path, offline):
@@ -2234,12 +2144,7 @@ if __name__ == "__main__":
         import traceback
         tb = traceback.format_exc()
         print(tb)
-        dirs = [os.getcwd()]
-        try:
-            dirs.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        except Exception:
-            pass
-        for d in dirs:
+        for d in (os.path.dirname(os.path.abspath(__file__)), os.getcwd()):
             try:
                 with open(os.path.join(d, "aura_error.txt"), "w", encoding="utf-8") as f:
                     f.write(tb)
