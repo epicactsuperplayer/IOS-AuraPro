@@ -36,10 +36,7 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.slider import Slider
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
-from kivy.utils import escape_markup, platform
-
-IS_IOS = platform == "ios"
-IS_ANDROID = platform == "android"
+from kivy.utils import escape_markup
 
 
 def hexc(h):
@@ -49,7 +46,8 @@ def hexc(h):
 BG, ELEV, CARD = hexc("#121212"), hexc("#181818"), hexc("#282828")
 WHITE, MUTED, GREEN = (1, 1, 1, 1), hexc("#b3b3b3"), hexc("#1db954")
 CLEAR = (0, 0, 0, 0)
-EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a")
+EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a", "*.aac", "*.opus")
+IMG_EXTS = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif")
 
 
 def art_color(name):
@@ -380,7 +378,7 @@ def fmt(sec):
     return "%d:%02d" % (sec // 60, sec % 60)
 
 
-# ---------- fonts for every language (Chinese, Japanese, Korean, Arabic, Thai, Hindi ...) ----------
+# ---------- iOS-safe font lookup ----------
 MULTILANG = True
 
 try:
@@ -388,32 +386,37 @@ try:
         _HERE = os.path.dirname(os.path.abspath(__file__))
     except Exception:
         _HERE = os.getcwd()
-    _FONT_DIRS = ["/system/fonts", "/system/font", "/product/fonts", "/system_ext/fonts",
-                  "/vendor/fonts", _HERE, os.getcwd()]
+    _FONT_DIRS = [
+        "/System/Library/Fonts",
+        "/System/Library/Fonts/Core",
+        "/System/Library/Fonts/CoreUI",
+        "/Library/Fonts",
+        _HERE,
+    ]
     _SCRIPTS = [
         ("cjk", [(0x1100, 0x11FF), (0x2E80, 0xA4CF), (0xAC00, 0xD7FF), (0xF900, 0xFAFF),
                  (0xFE30, 0xFE4F), (0xFF00, 0xFFEF), (0x20000, 0x2FA1F)],
-         ["notosanscjk", "notosanssc", "notosansjp", "notosanskr", "notosanstc", "notosanshk",
-          "sourcehansans", "droidsansfallback", "notoserifcjk", "miui", "hanyi"]),
+         ["pingfang", "hiraginosans", "applesdgothicneo", "notosanscjk", "notosanssc",
+          "notosansjp", "notosanskr", "notosanstc", "sourcehansans"]),
         ("arabic", [(0x600, 0x6FF), (0x750, 0x77F), (0x8A0, 0x8FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)],
-         ["notonaskharabic", "notosansarabic", "droidnaskh", "notokufiarabic"]),
-        ("hebrew", [(0x590, 0x5FF)], ["notosanshebrew", "droidsanshebrew"]),
-        ("armenian", [(0x530, 0x58F)], ["notosansarmenian"]),
-        ("devanagari", [(0x900, 0x97F)], ["notosansdevanagari", "lohitdevanagari"]),
-        ("bengali", [(0x980, 0x9FF)], ["notosansbengali"]),
-        ("gurmukhi", [(0xA00, 0xA7F)], ["notosansgurmukhi"]),
-        ("gujarati", [(0xA80, 0xAFF)], ["notosansgujarati"]),
-        ("tamil", [(0xB80, 0xBFF)], ["notosanstamil"]),
-        ("telugu", [(0xC00, 0xC7F)], ["notosanstelugu"]),
-        ("kannada", [(0xC80, 0xCFF)], ["notosanskannada"]),
-        ("malayalam", [(0xD00, 0xD7F)], ["notosansmalayalam"]),
-        ("sinhala", [(0xD80, 0xDFF)], ["notosanssinhala"]),
-        ("thai", [(0xE00, 0xE7F)], ["notosansthai", "droidsansthai"]),
-        ("lao", [(0xE80, 0xEFF)], ["notosanslao"]),
-        ("myanmar", [(0x1000, 0x109F)], ["notosansmyanmar"]),
-        ("georgian", [(0x10A0, 0x10FF)], ["notosansgeorgian"]),
-        ("ethiopic", [(0x1200, 0x139F)], ["notosansethiopic"]),
-        ("khmer", [(0x1780, 0x17FF)], ["notosanskhmer"]),
+         ["geess", "damascus", "geeza", "baghdad", "albayann", "notonaskharabic", "notosansarabic"]),
+        ("hebrew", [(0x590, 0x5FF)], ["corsivahebrew", "arialhebrew", "notosanshebrew"]),
+        ("armenian", [(0x530, 0x58F)], ["notosansarmenian", "mshtakan"]),
+        ("devanagari", [(0x900, 0x97F)], ["kohinoor", "devanagari", "notosansdevanagari"]),
+        ("bengali", [(0x980, 0x9FF)], ["bangla", "notosansbengali"]),
+        ("gurmukhi", [(0xA00, 0xA7F)], ["gurmukhi", "notosansgurmukhi"]),
+        ("gujarati", [(0xA80, 0xAFF)], ["gujarati", "notosansgujarati"]),
+        ("tamil", [(0xB80, 0xBFF)], ["tamil", "notosanstamil"]),
+        ("telugu", [(0xC00, 0xC7F)], ["telugu", "notosanstelugu"]),
+        ("kannada", [(0xC80, 0xCFF)], ["kannada", "notosanskannada"]),
+        ("malayalam", [(0xD00, 0xD7F)], ["malayalam", "notosansmalayalam"]),
+        ("sinhala", [(0xD80, 0xDFF)], ["sinhala", "notosanssinhala"]),
+        ("thai", [(0xE00, 0xE7F)], ["thonburi", "sukhothai", "notosansthai"]),
+        ("lao", [(0xE80, 0xEFF)], ["lao", "notosanslao"]),
+        ("myanmar", [(0x1000, 0x109F)], ["myanmar", "notosansmyanmar"]),
+        ("georgian", [(0x10A0, 0x10FF)], ["georgian", "notosansgeorgian"]),
+        ("ethiopic", [(0x1200, 0x139F)], ["kefa", "notosansethiopic"]),
+        ("khmer", [(0x1780, 0x17FF)], ["khmer", "notosanskhmer"]),
     ]
     _BAD = ("bold", "italic", "thin", "light", "black", "condensed", "medium", "semibold")
     _FONTS = {}
@@ -421,55 +424,6 @@ try:
     _FONT_MANAGED = set()
     _FONT_DEFAULT = getattr(Label.font_name, "defaultvalue", "Roboto")
     _FONT_CACHE = {}
-
-
-    def _guard_dir():
-        import tempfile
-        for d in (_HERE, tempfile.gettempdir(), os.getcwd()):
-            try:
-                t = os.path.join(d, ".aura_probe")
-                with open(t, "w") as f:
-                    f.write("1")
-                os.remove(t)
-                return d
-            except Exception:
-                continue
-        return None
-
-
-    _GD = _guard_dir()
-    _G_TRY = os.path.join(_GD, ".aura_font_try") if _GD else None
-    _G_OFF = os.path.join(_GD, ".aura_font_off") if _GD else None
-    _FONT_OFF = not MULTILANG
-    try:
-        if _G_OFF and os.path.exists(_G_OFF):
-            _FONT_OFF = True
-        elif _G_TRY and os.path.exists(_G_TRY):
-            with open(_G_OFF, "w") as f:
-                f.write("fonts disabled after a crash")
-            os.remove(_G_TRY)
-            _FONT_OFF = True
-    except Exception:
-        pass
-
-
-    def _guard_begin():
-        try:
-            if _G_TRY and not os.path.exists(_G_TRY):
-                with open(_G_TRY, "w") as f:
-                    f.write("1")
-                Clock.schedule_once(_guard_end, 8)
-        except Exception:
-            pass
-
-
-    def _guard_end(dt):
-        try:
-            if _G_TRY and os.path.exists(_G_TRY):
-                os.remove(_G_TRY)
-        except Exception:
-            pass
-
 
     def _font_files():
         if not _FONT_FILES:
@@ -483,7 +437,6 @@ try:
             _FONT_FILES.append("")
         return _FONT_FILES
 
-
     def _font_ok(path):
         try:
             from kivy.core.text import Label as CoreLabel
@@ -492,7 +445,6 @@ try:
             return True
         except Exception:
             return False
-
 
     def _script_font(name, pats):
         if name in _FONTS:
@@ -520,9 +472,8 @@ try:
         _FONTS[name] = found
         return found
 
-
     def font_for(text):
-        if not text or _FONT_OFF:
+        if not text or not MULTILANG:
             return None
         if text in _FONT_CACHE:
             return _FONT_CACHE[text]
@@ -541,16 +492,13 @@ try:
                 res = _script_font("cjk", _SCRIPTS[0][2])
             if res:
                 _FONT_MANAGED.add(res)
-                _guard_begin()
                 break
         if len(_FONT_CACHE) > 400:
             _FONT_CACHE.clear()
         _FONT_CACHE[text] = res
         return res
 
-
     _orig_texture_update = Label.texture_update
-
 
     def _texture_update(self, *a):
         try:
@@ -563,11 +511,9 @@ try:
             pass
         return _orig_texture_update(self, *a)
 
-
     _texture_update.__name__ = "texture_update"
     _texture_update.__qualname__ = "Label.texture_update"
     Label.texture_update = _texture_update
-
 
     def multilang_input(ti):
         def upd(w, v):
@@ -605,7 +551,7 @@ def clean_name(t):
 
 
 def _http_json(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "AuraPro/1.0 (Bytestorm music player)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "AuraPro-iOS/1.0 (Bytestorm music player)"})
     with urllib.request.urlopen(req, timeout=8) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
@@ -663,78 +609,114 @@ def find_lyrics(title, artist, duration):
     return None
 
 
-# ---------- audio engines: Android MediaPlayer first, Kivy audio as backup ----------
-class AndroidEngine:
-    def __init__(self, path, on_done=None, loop=False):
-        from jnius import autoclass
-        MediaPlayer = autoclass("android.media.MediaPlayer")
-        self.mp = MediaPlayer()
-        self.mp.setDataSource(path)
-        self.mp.prepare()
-        self.finished = False
-        self._done = None
+# ---------- iOS Audio Session + Lock Screen / Control Center (pyobjus) ----------
+class IOSMediaBridge:
+    """Configures AVAudioSession for iOS background playback and updates MPNowPlayingInfoCenter."""
+
+    def __init__(self, on_command=None):
+        self.on_command = on_command
+        self.available = False
+        self.status = "iOS media: starting"
+        self._handlers = []
         try:
-            act = autoclass("org.kivy.android.PythonActivity").mActivity
-            self.mp.setWakeMode(act, 1)
-        except Exception:
-            pass
-        self.set_loop(loop)
-        if on_done:
-            try:
-                from jnius import PythonJavaClass, java_method
+            from pyobjus import autoclass
+            from pyobjus.dylib_manager import load_framework
+            load_framework("/System/Library/Frameworks/AVFoundation.framework")
+            load_framework("/System/Library/Frameworks/MediaPlayer.framework")
 
-                class Done(PythonJavaClass):
-                    __javainterfaces__ = ["android/media/MediaPlayer$OnCompletionListener"]
+            AVAudioSession = autoclass("AVAudioSession")
+            session = AVAudioSession.sharedInstance()
+            session.setCategory_error_("AVAudioSessionCategoryPlayback", None)
+            session.setActive_error_(True, None)
 
-                    @java_method("(Landroid/media/MediaPlayer;)V")
-                    def onCompletion(self, mp):
-                        on_done()
+            self._info_center = autoclass("MPNowPlayingInfoCenter").defaultCenter()
+            self._cmd_center = autoclass("MPRemoteCommandCenter").sharedCommandCenter()
+            self._NSNumber = autoclass("NSNumber")
+            self._UIImage = autoclass("UIImage")
+            self._MPMediaItemArtwork = autoclass("MPMediaItemArtwork")
+            self._NSValue = autoclass("NSValue")
+            self._CGSize = autoclass("CGSize")
 
-                self._done = Done()
-                self.mp.setOnCompletionListener(self._done)
-            except Exception:
-                self._done = None
+            self._bind_remote_commands()
+            self.available = True
+            self.status = "iOS background & lock screen: ready"
+        except Exception as e:
+            self.status = "iOS media fallback: " + str(e).replace("\n", " ")[:110]
 
-    def set_loop(self, flag):
-        self.mp.setLooping(bool(flag))
-
-    def start(self):
-        self.mp.start()
-
-    def pause(self):
-        self.mp.pause()
-
-    def resume(self):
-        self.mp.start()
-
-    def seek(self, sec):
-        self.mp.seekTo(int(max(0.0, sec) * 1000))
-
-    def pos(self):
-        return self.mp.getCurrentPosition() / 1000.0
-
-    def length(self):
-        return self.mp.getDuration() / 1000.0
-
-    def playing(self):
-        return bool(self.mp.isPlaying())
-
-    def release(self):
+    def activate_session(self):
         try:
-            self.mp.stop()
-        except Exception:
-            pass
-        try:
-            self.mp.release()
+            from pyobjus import autoclass
+            session = autoclass("AVAudioSession").sharedInstance()
+            session.setCategory_error_("AVAudioSessionCategoryPlayback", None)
+            session.setActive_error_(True, None)
         except Exception:
             pass
 
+    def _bind_remote_commands(self):
+        if not self.on_command:
+            return
+        try:
+            from pyobjus import ObjCBlock
 
-class KivyEngine:
+            def reg(cmd, action_name):
+                def handler(event):
+                    Clock.schedule_once(lambda dt, act=action_name: self.on_command(act), 0)
+                    return 0  # MPRemoteCommandHandlerStatusSuccess
+
+                blk = ObjCBlock(handler, "i@")
+                cmd.setEnabled_(True)
+                cmd.addTargetWithHandler_(blk)
+                self._handlers.append(blk)
+
+            reg(self._cmd_center.playCommand(), "PLAY")
+            reg(self._cmd_center.pauseCommand(), "PAUSE")
+            reg(self._cmd_center.togglePlayPauseCommand(), "TOGGLE")
+            reg(self._cmd_center.nextTrackCommand(), "NEXT")
+            reg(self._cmd_center.previousTrackCommand(), "PREV")
+        except Exception:
+            pass
+
+    def update_now_playing(self, title, artist, pos, length, playing, cover_path=""):
+        if not self.available:
+            return
+        try:
+            from pyobjus import autoclass
+            NSMutableDictionary = autoclass("NSMutableDictionary")
+            info = NSMutableDictionary.alloc().init()
+            info.setObject_forKey_(title or "Aura Pro", "title")
+            info.setObject_forKey_(artist or "Unknown artist", "artist")
+            info.setObject_forKey_(self._NSNumber.numberWithDouble_(max(0.0, float(length or 0.0))), "playbackDuration")
+            info.setObject_forKey_(self._NSNumber.numberWithDouble_(max(0.0, float(pos or 0.0))), "elapsedPlaybackTime")
+            info.setObject_forKey_(self._NSNumber.numberWithDouble_(1.0 if playing else 0.0), "playbackRate")
+
+            img_src = cover_path if (cover_path and os.path.exists(cover_path)) else ""
+            if img_src:
+                ui_img = self._UIImage.imageWithContentsOfFile_(img_src)
+                if ui_img is not None:
+                    sz = ui_img.size
+                    artwork = self._MPMediaItemArtwork.alloc().initWithBoundsSize_requestHandler_(sz, None)
+                    if artwork is not None:
+                        info.setObject_forKey_(artwork, "artwork")
+
+            self._info_center.setNowPlayingInfo_(info)
+        except Exception:
+            pass
+
+    def clear_now_playing(self):
+        if not self.available:
+            return
+        try:
+            self._info_center.setNowPlayingInfo_(None)
+        except Exception:
+            pass
+
+
+# ---------- iOS Audio Engine (Kivy / CoreAudio SoundLoader on iOS) ----------
+class IOSAudioEngine:
     def __init__(self, path, on_done=None, loop=False):
         self.s = SoundLoader.load(path)
         if not self.s:
-            raise RuntimeError("Kivy can't load this file")
+            raise RuntimeError("iOS audio loader could not open this file")
         self.saved = 0.0
         self.is_paused = False
         self.finished = False
@@ -801,231 +783,6 @@ class KivyEngine:
             self.s.unload()
         except Exception:
             pass
-
-
-# ---------- notification with media buttons ----------
-class Notifier:
-    ACTS = ("com.pocket.player.PREV", "com.pocket.player.PLAY", "com.pocket.player.NEXT")
-
-    def __init__(self, on_action):
-        self.ready = False
-        self.buttons = False
-        self.on_action = on_action
-        self._bmp = {}
-        self.status = "Notification: starting"
-        if not IS_ANDROID:
-            self.status = ""
-            return
-        try:
-            self._setup()
-        except Exception as e:
-            self.status = "Notification unavailable: " + str(e).replace("\n", " ")[:90]
-
-    def _setup(self):
-        from jnius import autoclass
-        PythonActivity = autoclass("org.kivy.android.PythonActivity")
-        self.act = PythonActivity.mActivity
-        Context = autoclass("android.content.Context")
-        self.nm = self.act.getSystemService(Context.NOTIFICATION_SERVICE)
-        self.sdk = autoclass("android.os.Build$VERSION").SDK_INT
-        if self.sdk >= 26:
-            NC = autoclass("android.app.NotificationChannel")
-            NM = autoclass("android.app.NotificationManager")
-            self.nm.createNotificationChannel(NC("pocket_player", "Playback", NM.IMPORTANCE_LOW))
-        self.ready = True
-        self.status = "Notification: on (no buttons)"
-        try:
-            self._receiver()
-            self.buttons = True
-            self.status = "Notification buttons: on"
-        except Exception as e:
-            self.status = "Notification buttons unavailable: " + str(e).replace("\n", " ")[:240]
-
-    def _receiver(self):
-        errs = []
-        for how in ("app", "context-loader", "default", "p4a"):
-            try:
-                self._make_receiver(how)
-                return
-            except Exception as e:
-                errs.append("%s: %s" % (how, str(e).replace("\n", " ")[:70]))
-                self._drop_receiver()
-        raise RuntimeError(" | ".join(errs))
-
-    def _drop_receiver(self):
-        recv = getattr(self, "_recv", None)
-        self._recv = None
-        self._cb = None
-        if recv is None:
-            return
-        try:
-            if hasattr(recv, "stop"):
-                recv.stop()
-            else:
-                self.act.unregisterReceiver(recv)
-        except Exception:
-            pass
-
-    def _make_receiver(self, how):
-        from jnius import autoclass, PythonJavaClass, java_method
-        on_action = self.on_action
-        IntentFilter = autoclass("android.content.IntentFilter")
-
-        if how == "p4a":
-            from android.broadcast import BroadcastReceiver
-            self._recv = BroadcastReceiver(
-                lambda context, intent: on_action(intent.getAction()),
-                actions=list(self.ACTS))
-            self._recv.start()
-            return
-
-        if how == "context-loader":
-            Thread = autoclass("java.lang.Thread")
-            Thread.currentThread().setContextClassLoader(self.act.getClass().getClassLoader())
-
-        iface = "org/kivy/android/GenericBroadcastReceiverCallback"
-        if how == "app":
-            class Cb(PythonJavaClass):
-                __javainterfaces__ = [iface]
-                __javacontext__ = "app"
-
-                @java_method("(Landroid/content/Context;Landroid/content/Intent;)V")
-                def onReceive(self, context, intent):
-                    on_action(intent.getAction())
-        else:
-            class Cb(PythonJavaClass):
-                __javainterfaces__ = [iface]
-
-                @java_method("(Landroid/content/Context;Landroid/content/Intent;)V")
-                def onReceive(self, context, intent):
-                    on_action(intent.getAction())
-
-        GBR = autoclass("org.kivy.android.GenericBroadcastReceiver")
-        self._cb = Cb()
-        self._recv = GBR(self._cb)
-        f = IntentFilter()
-        for a in self.ACTS:
-            f.addAction(a)
-        try:
-            if self.sdk >= 33:
-                self.act.registerReceiver(self._recv, f, 4)
-            else:
-                self.act.registerReceiver(self._recv, f)
-        except Exception:
-            self.act.registerReceiver(self._recv, f)
-
-    def _bitmap(self, path):
-        key = path or "__logo__"
-        if key in self._bmp:
-            return self._bmp[key]
-        bmp = None
-        try:
-            from jnius import autoclass
-            BF = autoclass("android.graphics.BitmapFactory")
-            Bitmap = autoclass("android.graphics.Bitmap")
-            src = path
-            if not (src and os.path.exists(src)):
-                src = os.path.join(self.act.getCacheDir().getAbsolutePath(), "aura_logo.png")
-                if not os.path.exists(src):
-                    with open(src, "wb") as f:
-                        f.write(base64.b64decode("".join(LOGO_B64)))
-            opts = BF.Options()
-            opts.inJustDecodeBounds = True
-            BF.decodeFile(src, opts)
-            side = min(opts.outWidth, opts.outHeight)
-            opts2 = BF.Options()
-            opts2.inSampleSize = max(1, side // 512)
-            raw = BF.decodeFile(src, opts2)
-            if raw is None:
-                raise RuntimeError("decodeFile returned None")
-            w, h = raw.getWidth(), raw.getHeight()
-            sq = min(w, h)
-            crop = Bitmap.createBitmap(raw, (w - sq) // 2, (h - sq) // 2, sq, sq)
-            bmp = Bitmap.createScaledBitmap(crop, 256, 256, True)
-        except Exception as e:
-            self.status = "Cover error: " + str(e).replace("\n", " ")[:120]
-        if len(self._bmp) > 12:
-            self._bmp.clear()
-        self._bmp[key] = bmp
-        return bmp
-
-    def show(self, title, text, playing, cover=""):
-        if not self.ready:
-            return
-        try:
-            from jnius import autoclass
-            Builder = autoclass("android.app.Notification$Builder")
-            PI = autoclass("android.app.PendingIntent")
-            Intent = autoclass("android.content.Intent")
-            drawable = autoclass("android.R$drawable")
-            flags = PI.FLAG_UPDATE_CURRENT
-            if self.sdk >= 23:
-                flags |= PI.FLAG_IMMUTABLE
-            b = Builder(self.act, "pocket_player") if self.sdk >= 26 else Builder(self.act)
-            b.setSmallIcon(drawable.ic_media_play)
-            b.setContentTitle(title)
-            b.setContentText(text)
-            bmp = self._bitmap(cover)
-            if bmp is not None:
-                b.setLargeIcon(bmp)
-            b.setOngoing(bool(playing))
-            b.setOnlyAlertOnce(True)
-            b.setVisibility(1)
-            try:
-                ci = Intent(self.act, self.act.getClass())
-                ci.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK)
-                b.setContentIntent(PI.getActivity(self.act, 0, ci, flags))
-            except Exception:
-                pass
-            if self.buttons:
-                icons = (drawable.ic_media_previous,
-                         drawable.ic_media_pause if playing else drawable.ic_media_play,
-                         drawable.ic_media_next)
-                labels = ("Previous", "Pause" if playing else "Play", "Next")
-                JString = autoclass("java.lang.String")
-                for n, act_name in enumerate(self.ACTS):
-                    it = Intent(act_name)
-                    it.setPackage(self.act.getPackageName())
-                    pi = PI.getBroadcast(self.act, n + 1, it, flags)
-                    self._add_action(b, int(icons[n]), JString(labels[n]), pi)
-                try:
-                    Style = autoclass("android.app.Notification$MediaStyle")
-                    st = Style()
-                    try:
-                        st.setShowActionsInCompactView(0, 1, 2)
-                    except Exception:
-                        st.setShowActionsInCompactView([0, 1, 2])
-                    b.setStyle(st)
-                except Exception:
-                    pass
-            self.nm.notify(1, b.build())
-        except Exception as e:
-            self.status = "Notification error: " + str(e).replace("\n", " ")[:240]
-
-    def _add_action(self, b, icon, label, pi):
-        errs = []
-        try:
-            b.addAction(icon, label, pi)
-            return
-        except Exception as e:
-            errs.append(str(e)[:60])
-        try:
-            from jnius import autoclass
-            Icon = autoclass("android.graphics.drawable.Icon")
-            AB = autoclass("android.app.Notification$Action$Builder")
-            ic = Icon.createWithResource(self.act, icon)
-            b.addAction(AB(ic, label, pi).build())
-            return
-        except Exception as e:
-            errs.append(str(e)[:60])
-        raise RuntimeError("addAction failed: " + " | ".join(errs))
-
-    def hide(self):
-        if self.ready:
-            try:
-                self.nm.cancel(1)
-            except Exception:
-                pass
 
 
 # ---------- small widgets ----------
@@ -1242,11 +999,8 @@ def cell(widget, size):
     return a
 
 
-class PocketPlayer(App):
+class AuraProIOSApp(App):
     AUDIO = (".mp3", ".ogg", ".wav", ".flac", ".m4a", ".aac", ".opus")
-    REQ = 4242
-    REQ_IMG = 4243
-    IFACE = "org/kivy/android/PythonActivity$ActivityResultListener"
 
     def build(self):
         try:
@@ -1281,39 +1035,68 @@ class PocketPlayer(App):
         self.sm.add_widget(lib)
         self.sm.add_widget(ply)
 
-        self.notifier = Notifier(self.remote)
-        self.status.text = self.notifier.status
+        self.media = IOSMediaBridge(self.remote)
+        self.status.text = self.media.status
 
         self.load_lib()
+        self.scan_ios_music_folder()
         self.refresh()
         Clock.schedule_interval(self.tick, 0.3)
         threading.Thread(target=self.watchdog, daemon=True).start()
         return self.sm
 
     def on_start(self):
-        if not IS_ANDROID:
-            return
-        try:
-            from android.permissions import request_permissions
-            request_permissions(["android.permission.READ_EXTERNAL_STORAGE",
-                                 "android.permission.READ_MEDIA_AUDIO",
-                                 "android.permission.POST_NOTIFICATIONS"])
-        except Exception:
-            pass
+        self.media.activate_session()
+        self.scan_ios_music_folder()
+        self.refresh()
 
     def on_pause(self):
+        self.refresh_now_playing()
         return True
 
     def on_resume(self):
-        pass
+        self.media.activate_session()
+        self.refresh_now_playing()
 
     def show(self, name, direction):
         self.sm.transition.direction = direction
         self.sm.current = name
 
+    # ----- iOS Sandbox Folders -----
+    def ios_documents_dir(self):
+        docs = os.path.join(os.path.expanduser("~"), "Documents")
+        if os.path.isdir(docs):
+            return docs
+        return self.user_data_dir
+
+    def ios_music_dir(self):
+        d = os.path.join(self.ios_documents_dir(), "Music")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def ios_covers_dir(self):
+        d = os.path.join(self.user_data_dir, "covers")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def scan_ios_music_folder(self):
+        added = False
+        for folder in (self.ios_documents_dir(), self.ios_music_dir()):
+            try:
+                for fn in sorted(os.listdir(folder)):
+                    if fn.lower().endswith(self.AUDIO):
+                        full = os.path.join(folder, fn)
+                        if os.path.isfile(full) and full not in self.songs:
+                            self.songs.append(full)
+                            added = True
+            except Exception:
+                pass
+        if added:
+            self.save_lib()
+
     # ----- Library screen -----
     def build_library(self):
-        box = BoxLayout(orientation="vertical", padding=(dp(16), dp(28), dp(16), dp(10)), spacing=dp(6))
+        box = BoxLayout(orientation="vertical", padding=(dp(16), dp(36), dp(16), dp(12)), spacing=dp(6))
         head = BoxLayout(size_hint_y=None, height=dp(52))
         head.add_widget(KImage(texture=logo_tex(), size_hint_x=None, width=dp(44)))
         titles = BoxLayout(orientation="vertical", padding=(dp(10), dp(6), 0, dp(6)))
@@ -1392,7 +1175,7 @@ class PocketPlayer(App):
 
     # ----- Now Playing screen -----
     def build_player(self):
-        box = BoxLayout(orientation="vertical", padding=(dp(22), dp(28), dp(22), dp(20)), spacing=dp(8))
+        box = BoxLayout(orientation="vertical", padding=(dp(22), dp(36), dp(22), dp(22)), spacing=dp(8))
 
         top = BoxLayout(size_hint_y=None, height=dp(44))
         back = Icon("down", size_hint_x=None, width=dp(44))
@@ -1496,163 +1279,87 @@ class PocketPlayer(App):
         self.refresh()
         self.sync_ui()
 
-    # ----- picking music with the Android Files picker -----
+    # ----- iOS File / Cover Picker -----
     def add_music(self):
-        errors = []
-        try:
-            if not IS_ANDROID:
-                raise RuntimeError("not Android")
-            self.system_picker()
-            return
-        except Exception as e:
-            errors.append("direct: %s" % str(e).replace("\n", " ")[:600])
-        try:
-            from plyer import filechooser
-            filechooser.open_file(
-                on_selection=lambda sel: Clock.schedule_once(lambda dt: self.picked(sel)),
-                multiple=True, filters=[["Audio"] + list(EXTS)], title="Choose music")
-            return
-        except Exception as e:
-            errors.append("plyer: %s" % str(e).replace("\n", " ")[:200])
-        self.fallback_picker("\n".join(errors))
+        self.scan_ios_music_folder()
+        self.refresh()
+        self.ios_file_picker(image=False)
 
-    def _make_listener(self, ctx):
-        from jnius import PythonJavaClass, java_method
-        cb = self._on_result
-        iface = self.IFACE
-        if ctx == "app":
-            class Listener(PythonJavaClass):
-                __javainterfaces__ = [iface]
-                __javacontext__ = "app"
-
-                @java_method("(IILandroid/content/Intent;)V")
-                def onActivityResult(self, requestCode, resultCode, data):
-                    cb(requestCode, resultCode, data)
-        else:
-            class Listener(PythonJavaClass):
-                __javainterfaces__ = [iface]
-
-                @java_method("(IILandroid/content/Intent;)V")
-                def onActivityResult(self, requestCode, resultCode, data):
-                    cb(requestCode, resultCode, data)
-        return Listener()
-
-    def _register_listener(self, PythonActivity, act):
-        from jnius import autoclass
-        errs = []
-        for ctx in ("app", "context-loader", "default"):
-            try:
-                if ctx == "context-loader":
-                    Thread = autoclass("java.lang.Thread")
-                    Thread.currentThread().setContextClassLoader(act.getClass().getClassLoader())
-                listener = self._make_listener("app" if ctx == "app" else None)
-                try:
-                    PythonActivity.registerActivityResultListener(listener)
-                except Exception:
-                    act.registerActivityResultListener(listener)
-                self._listener = listener
-                return
-            except Exception as e:
-                errs.append("%s: %s" % (ctx, str(e).replace("\n", " ")[:150]))
-        raise RuntimeError(" | ".join(errs))
-
-    def system_picker(self, image=False):
-        from jnius import autoclass
-        PythonActivity = autoclass("org.kivy.android.PythonActivity")
-        Intent = autoclass("android.content.Intent")
-        act = PythonActivity.mActivity
-        intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        intent.addCategory(Intent.CATEGORY_OPENABLE)
-        if image:
-            intent.setType("image/*")
-        else:
-            intent.setType("*/*")
-            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
-        if not getattr(self, "_listener", None):
-            self._register_listener(PythonActivity, act)
-        act.startActivityForResult(intent, self.REQ_IMG if image else self.REQ)
-
-    def _on_result(self, request, result, data):
-        if request not in (self.REQ, self.REQ_IMG):
-            return
-        if result != -1 or data is None:
-            return
-        uris = []
-        clip = data.getClipData()
-        if clip is not None:
-            for i in range(clip.getItemCount()):
-                uris.append(clip.getItemAt(i).getUri())
-        elif data.getData() is not None:
-            uris.append(data.getData())
-        if not uris:
-            return
-        if request == self.REQ_IMG:
-            threading.Thread(target=self._copy_image, args=(uris[0],), daemon=True).start()
-        else:
-            threading.Thread(target=self._copy_uris, args=(uris,), daemon=True).start()
-
-    def _copy_image(self, uri):
-        try:
-            from jnius import autoclass
-            PythonActivity = autoclass("org.kivy.android.PythonActivity")
-            cr = PythonActivity.mActivity.getContentResolver()
-            name = None
-            cur = cr.query(uri, None, None, None, None)
-            if cur is not None:
-                if cur.moveToFirst():
-                    idx = cur.getColumnIndex("_display_name")
-                    if idx >= 0:
-                        name = cur.getString(idx)
-                cur.close()
-            ext = os.path.splitext(name or "")[1].lower()
-            if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
-                ext = ".jpg"
-            folder = os.path.join(self.user_data_dir, "covers")
-            os.makedirs(folder, exist_ok=True)
-            dst = os.path.join(folder, "cover_%d%s" % (int(time.time() * 1000), ext))
-            pfd = cr.openFileDescriptor(uri, "r")
-            fd = pfd.detachFd()
-            with os.fdopen(fd, "rb") as src, open(dst, "wb") as out:
-                shutil.copyfileobj(src, out, 1024 * 256)
-            Clock.schedule_once(lambda dt: self._img_done(dst))
-        except Exception:
-            pass
+    def pick_image(self, cb):
+        self._img_cb = cb
+        self.ios_file_picker(image=True)
 
     def _img_done(self, path):
         cb, self._img_cb = self._img_cb, None
         if cb:
             cb(path)
 
-    def pick_image(self, cb):
-        self._img_cb = cb
+    def ios_file_picker(self, image=False):
         try:
-            if not IS_ANDROID:
-                raise RuntimeError("not Android")
-            self.system_picker(image=True)
+            from pyobjus import autoclass
+            from pyobjus.dylib_manager import load_framework
+            load_framework("/System/Library/Frameworks/UIKit.framework")
+            load_framework("/System/Library/Frameworks/UniformTypeIdentifiers.framework")
+
+            UTType = autoclass("UTType")
+            UIDocumentPickerViewController = autoclass("UIDocumentPickerViewController")
+            UIApplication = autoclass("UIApplication")
+
+            if image:
+                types = [UTType.typeWithIdentifier_("public.image")]
+            else:
+                types = [
+                    UTType.typeWithIdentifier_("public.audio"),
+                    UTType.typeWithIdentifier_("public.plain-text"),
+                ]
+
+            ns_types = autoclass("NSMutableArray").alloc().init()
+            for t in types:
+                if t is not None:
+                    ns_types.addObject_(t)
+
+            picker = UIDocumentPickerViewController.alloc().initForOpeningContentTypes_(ns_types)
+            picker.setAllowsMultipleSelection_(not image)
+            self._picker_vc = picker
+            self._picker_is_image = image
+
+            app = UIApplication.sharedApplication()
+            win = app.keyWindow
+            vc = win.rootViewController if win is not None else None
+            while vc is not None and getattr(vc, "presentedViewController", None) is not None:
+                vc = vc.presentedViewController
+            if vc is not None:
+                vc.presentViewController_animated_completion_(picker, True, None)
+                return
         except Exception:
-            self.fallback_image_picker()
+            pass
+        self._folder_browser_popup(image=image)
 
-    def start_dir(self):
-        if IS_IOS:
-            d = os.path.join(os.path.expanduser("~"), "Documents")
-            return d if os.path.isdir(d) else self.user_data_dir
-        start = "/storage/emulated/0"
-        return start if os.path.exists(start) else os.path.expanduser("~")
-
-    def fallback_image_picker(self):
-        start = self.start_dir()
-        fc = FileChooserListView(path=start, filters=["*.png", "*.jpg", "*.jpeg", "*.webp"])
+    def _folder_browser_popup(self, image=False):
+        start = self.ios_documents_dir()
+        filters = list(IMG_EXTS) if image else list(EXTS) + ["*.lrc", "*.txt"]
+        fc = FileChooserListView(path=start, multiselect=not image, filters=filters)
         box = BoxLayout(orientation="vertical", spacing=dp(6))
         box.add_widget(fc)
         row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(6))
-        pop = Popup(title="Choose picture", content=box, size_hint=(0.96, 0.9))
+        pop = Popup(title="Choose picture" if image else "Choose music", content=box, size_hint=(0.96, 0.9))
 
-        def use():
+        def confirm():
             if fc.selection:
-                self._img_done(fc.selection[0])
+                if image:
+                    p = self._copy_into_ios_folder(fc.selection[0], self.ios_covers_dir(), is_cover=True)
+                    if p:
+                        self._img_done(p)
+                else:
+                    copied = []
+                    for src in fc.selection:
+                        dst = self._copy_into_ios_folder(src, self.ios_music_dir(), is_cover=False)
+                        if dst and dst.lower().endswith(self.AUDIO):
+                            copied.append(dst)
+                    self.picked(copied)
             pop.dismiss()
 
-        for text, cb, bg, fg in (("Cancel", pop.dismiss, CARD, WHITE), ("Use", use, GREEN, BG)):
+        for text, cb, bg, fg in (("Cancel", pop.dismiss, CARD, WHITE), ("Use" if image else "Add", confirm, GREEN, BG)):
             b = Button(text=text, bold=True, background_normal="", background_down="",
                        background_color=bg, color=fg)
             b.bind(on_release=lambda *_, cb=cb: cb())
@@ -1660,34 +1367,34 @@ class PocketPlayer(App):
         box.add_widget(row)
         pop.open()
 
-    def _copy_uris(self, uris):
-        from jnius import autoclass
-        PythonActivity = autoclass("org.kivy.android.PythonActivity")
-        cr = PythonActivity.mActivity.getContentResolver()
-        folder = os.path.join(self.user_data_dir, "music")
-        os.makedirs(folder, exist_ok=True)
-        added = []
-        for uri in uris:
-            try:
-                name = None
-                cur = cr.query(uri, None, None, None, None)
-                if cur is not None:
-                    if cur.moveToFirst():
-                        idx = cur.getColumnIndex("_display_name")
-                        if idx >= 0:
-                            name = cur.getString(idx)
-                    cur.close()
-                name = re.sub(r'[\\/:*?"<>|]', "_", name or "track_%d.mp3" % len(added))
-                dst = os.path.join(folder, name)
-                pfd = cr.openFileDescriptor(uri, "r")
-                fd = pfd.detachFd()
-                with os.fdopen(fd, "rb") as src, open(dst, "wb") as out:
-                    shutil.copyfileobj(src, out, 1024 * 256)
-                if name.lower().endswith(self.AUDIO):
-                    added.append(dst)
-            except Exception:
-                continue
-        Clock.schedule_once(lambda dt: self.picked(added))
+    def _copy_into_ios_folder(self, src_path, target_dir, is_cover=False):
+        try:
+            if not src_path or not os.path.exists(src_path):
+                return ""
+            os.makedirs(target_dir, exist_ok=True)
+            if is_cover:
+                ext = os.path.splitext(src_path)[1].lower()
+                if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
+                    ext = ".jpg"
+                dst = os.path.join(target_dir, "cover_%d%s" % (int(time.time() * 1000), ext))
+            else:
+                safe_name = re.sub(r'[\\/:*?"<>|]', "_", os.path.basename(src_path))
+                dst = os.path.join(target_dir, safe_name)
+            if os.path.abspath(src_path) != os.path.abspath(dst):
+                shutil.copy2(src_path, dst)
+            # Copy matching sidecar .lrc / .txt lyrics file if next to the audio track
+            if not is_cover:
+                src_base = os.path.splitext(src_path)[0]
+                dst_base = os.path.splitext(dst)[0]
+                for side_ext in (".lrc", ".txt"):
+                    if os.path.exists(src_base + side_ext):
+                        try:
+                            shutil.copy2(src_base + side_ext, dst_base + side_ext)
+                        except Exception:
+                            pass
+            return dst
+        except Exception:
+            return ""
 
     def picked(self, sel):
         if not sel:
@@ -1699,32 +1406,6 @@ class PocketPlayer(App):
         self.refresh()
         if self.cur < 0 and self.songs:
             self.play(0)
-
-    def fallback_picker(self, why=""):
-        start = self.start_dir()
-        fc = FileChooserListView(path=start, multiselect=True, filters=list(EXTS))
-        box = BoxLayout(orientation="vertical", spacing=dp(6))
-        if why:
-            note = Label(text="File picker failed:\n" + why, font_size=sp(10),
-                         color=(1, 0.6, 0.5, 1), size_hint_y=None, height=dp(170),
-                         halign="left", valign="top")
-            note.bind(size=lambda w, s: setattr(w, "text_size", (s[0], s[1])))
-            box.add_widget(note)
-        box.add_widget(fc)
-        row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(6))
-        pop = Popup(title="Choose music", content=box, size_hint=(0.96, 0.9))
-
-        def add():
-            self.picked(fc.selection)
-            pop.dismiss()
-
-        for text, cb, bg, fg in (("Cancel", pop.dismiss, CARD, WHITE), ("Add", add, GREEN, BG)):
-            b = Button(text=text, bold=True, background_normal="", background_down="",
-                       background_color=bg, color=fg)
-            b.bind(on_release=lambda *_, cb=cb: cb())
-            row.add_widget(b)
-        box.add_widget(row)
-        pop.open()
 
     # ----- edit picture / name / creator -----
     def apply_info(self):
@@ -1836,15 +1517,14 @@ class PocketPlayer(App):
 
     def make_engine(self, path):
         errs = []
-        for cls in ((AndroidEngine, KivyEngine) if IS_ANDROID else (KivyEngine,)):
-            try:
-                holder = {}
-                eng = cls(path, loop=self.repeat_on,
-                          on_done=lambda h=holder: self.on_track_end(h.get("e")))
-                holder["e"] = eng
-                return eng, errs
-            except Exception as e:
-                errs.append("%s: %s" % (cls.__name__, str(e).replace("\n", " ")[:160]))
+        try:
+            holder = {}
+            eng = IOSAudioEngine(path, loop=self.repeat_on,
+                                 on_done=lambda h=holder: self.on_track_end(h.get("e")))
+            holder["e"] = eng
+            return eng, errs
+        except Exception as e:
+            errs.append("IOSAudioEngine: %s" % str(e).replace("\n", " ")[:160])
         return None, errs
 
     def play_audio(self, i):
@@ -1857,6 +1537,7 @@ class PocketPlayer(App):
                 self.play_error = ("File not found", p)
                 return False
             self.drop_sound()
+            self.media.activate_session()
             eng, errs = self.make_engine(p)
             if not eng:
                 self.play_error = ("Can't play this file", "\n".join(errs))
@@ -1871,6 +1552,7 @@ class PocketPlayer(App):
             if not self.sound:
                 return bool(self.songs) and self.play_audio(0)
             if self.paused:
+                self.media.activate_session()
                 self.sound.resume()
                 self.started = time.time()
                 self.paused = False
@@ -1887,13 +1569,19 @@ class PocketPlayer(App):
                 return self.play_audio(random.randrange(len(self.songs)))
             return self.play_audio((self.cur + d) % len(self.songs))
 
-    def notify_now(self):
+    def refresh_now_playing(self):
         with self.lock:
             if self.sound is None or not (0 <= self.cur < len(self.songs)):
+                self.media.clear_now_playing()
                 return
             t, a, c = self.info(self.songs[self.cur])
             playing = not self.paused
-        self.notifier.show(t, "Aura Pro - " + a, playing, c)
+            try:
+                pos = self.sound.pos()
+                length = self.sound.length()
+            except Exception:
+                pos, length = 0.0, 0.0
+        self.media.update_now_playing(t, a, pos, length, playing, c)
 
     def after_play(self):
         if self.play_error:
@@ -1913,7 +1601,6 @@ class PocketPlayer(App):
 
     def toggle(self):
         changed = self.toggle_audio()
-        self.notify_now()
         if changed:
             self.after_play()
         else:
@@ -1921,13 +1608,13 @@ class PocketPlayer(App):
 
     def step(self, d):
         if self.step_audio(d):
-            self.notify_now()
             self.after_play()
 
     def seek(self, frac):
         with self.lock:
             if self.sound and self.sound.length() > 0:
                 self.sound.seek(frac * self.sound.length())
+        self.refresh_now_playing()
 
     def on_track_end(self, eng):
         with self.lock:
@@ -1941,7 +1628,6 @@ class PocketPlayer(App):
                     eng.start()
                 except Exception:
                     self.play_audio(self.cur)
-                    self.notify_now()
                     Clock.schedule_once(lambda dt: self.after_play(), 0)
                     return
                 self.started = time.time()
@@ -1949,13 +1635,13 @@ class PocketPlayer(App):
                 return
             eng.finished = True
             if self.step_audio(1):
-                self.notify_now()
                 Clock.schedule_once(lambda dt: self.after_play(), 0)
 
     def _after_restart(self):
         self.last_line = -1
         self.seekbar.value = 0
         self.mini_line.frac = 0
+        self.refresh_now_playing()
 
     def watchdog(self):
         while True:
@@ -1972,16 +1658,21 @@ class PocketPlayer(App):
         try:
             with self.lock:
                 changed = False
-                if action.endswith("PREV"):
+                if action == "PREV":
                     changed = self.step_audio(-1)
-                elif action.endswith("NEXT"):
+                elif action == "NEXT":
                     changed = self.step_audio(1)
-                elif action.endswith("PLAY"):
+                elif action == "PLAY":
+                    if self.paused:
+                        changed = self.toggle_audio()
+                elif action == "PAUSE":
+                    if not self.paused and self.sound:
+                        changed = self.toggle_audio()
+                elif action == "TOGGLE":
                     changed = self.toggle_audio()
-            self.notify_now()
             Clock.schedule_once(lambda dt: self.after_play() if changed else self.sync_ui(), 0)
         except Exception as e:
-            self.notifier.status = "Button error: " + str(e)[:120]
+            self.media.status = "Remote command error: " + str(e)[:120]
 
     def flip_shuffle(self):
         self.shuffle_on = not self.shuffle_on
@@ -2007,11 +1698,11 @@ class PocketPlayer(App):
         self.aura.active = playing
         self.set_mini(has)
         if has:
-            self.notify_now()
+            self.refresh_now_playing()
         else:
-            self.notifier.hide()
+            self.media.clear_now_playing()
             self.title_lbl.text = "Nothing playing"
-        self.status.text = self.notifier.status
+        self.status.text = self.media.status
 
     def tick(self, dt):
         with self.lock:
@@ -2139,12 +1830,15 @@ class PocketPlayer(App):
 
 if __name__ == "__main__":
     try:
-        PocketPlayer().run()
+        AuraProIOSApp().run()
     except Exception:
         import traceback
         tb = traceback.format_exc()
         print(tb)
-        for d in (os.path.dirname(os.path.abspath(__file__)), os.getcwd()):
+        fallback_dir = os.path.expanduser("~/Documents")
+        for d in (fallback_dir if os.path.isdir(fallback_dir) else "", os.getcwd()):
+            if not d:
+                continue
             try:
                 with open(os.path.join(d, "aura_error.txt"), "w", encoding="utf-8") as f:
                     f.write(tb)
