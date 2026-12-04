@@ -51,9 +51,10 @@ EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a", "*.aac", "*.opus")
 IMG_EXTS = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif")
 
 # ---- safety switches for native iOS features (set False to turn one off) ----
-NATIVE_AUDIO_SESSION = True     # background playback, ignores silent switch
-NATIVE_NOW_PLAYING = True       # lock-screen title / artist / progress
-NATIVE_REMOTE_COMMANDS = False  # lock-screen buttons (ObjC blocks: least stable, off by default)
+NATIVE_AUDIO_SESSION = False    # background playback, ignores silent switch (turn on after it runs stable)
+NATIVE_NOW_PLAYING = False      # lock-screen title / artist / progress
+NATIVE_REMOTE_COMMANDS = False  # lock-screen buttons (ObjC blocks: least stable)
+ENABLE_FONT_PATCH = False       # bundled-font fallback for CJK/Arabic etc.
 
 _ERR_LOGGED = [0]
 
@@ -72,6 +73,25 @@ def log_error(tb):
                 return
         except Exception:
             continue
+
+
+_CRUMB_FIRST = [True]
+
+
+def crumb(msg):
+    """Writes Documents/aura_boot.txt line by line (fsync). After a crash, the LAST line shows where it died."""
+    try:
+        d = os.path.join(os.path.expanduser("~"), "Documents")
+        if not os.path.isdir(d):
+            d = os.getcwd()
+        mode = "w" if _CRUMB_FIRST[0] else "a"
+        _CRUMB_FIRST[0] = False
+        with open(os.path.join(d, "aura_boot.txt"), mode, encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception:
+        pass
 
 
 class SafeHandler(ExceptionHandler):
@@ -414,9 +434,11 @@ def fmt(sec):
 
 
 # ---------- iOS-safe font lookup ----------
-MULTILANG = True
+MULTILANG = ENABLE_FONT_PATCH
 
 try:
+    if not MULTILANG:
+        raise RuntimeError("font patch off")
     try:
         _HERE = os.path.dirname(os.path.abspath(__file__))
     except Exception:
@@ -1096,6 +1118,7 @@ class AuraProIOSApp(App):
                          text_size=(Window.width - dp(20), None))
 
     def _build(self):
+        crumb("build: start")
         self.title = "Aura Pro Music Player by Bytestorm"
         Window.clearcolor = BG
         self.songs, self.cur = [], -1
@@ -1113,22 +1136,31 @@ class AuraProIOSApp(App):
         self.sm = ScreenManager(transition=SlideTransition(duration=0.22))
         lib = Screen(name="library")
         lib.add_widget(self.build_library())
+        crumb("build: library screen ok")
         ply = Screen(name="player")
         ply.add_widget(self.build_player())
+        crumb("build: player screen ok")
         self.sm.add_widget(lib)
         self.sm.add_widget(ply)
 
         self.media = IOSMediaBridge(self.remote, os.path.join(self.user_data_dir, ".native_media_trying"))
         self.status.text = self.media.status
+        crumb("build: media bridge ok (%s)" % self.media.status)
 
         self.load_lib()
+        crumb("build: library file loaded")
         self.scan_ios_music_folder()
+        crumb("build: folder scanned, %d songs" % len(self.songs))
         self.refresh()
+        crumb("build: song list drawn")
         Clock.schedule_interval(self.tick, 0.3)
         Clock.schedule_interval(self.watch, 0.5)
+        crumb("build: done")
         return self.sm
 
     def on_start(self):
+        crumb("on_start")
+        Clock.schedule_once(lambda dt: crumb("first frame drawn"), 0.6)
         self.media.activate_session()
         self.scan_ios_music_folder()
         self.refresh()
@@ -1682,7 +1714,9 @@ class AuraProIOSApp(App):
                 return False
             self.drop_sound()
             self.media.activate_session()
+            crumb("play: loading " + os.path.basename(p))
             eng, errs = self.make_engine(p)
+            crumb("play: engine ready" if eng else "play: engine failed")
             if not eng:
                 self.play_error = ("Can't play this file", "\n".join(errs))
                 return False
@@ -1694,6 +1728,7 @@ class AuraProIOSApp(App):
                 self.play_error = ("Can't play this file", str(e).replace("\n", " ")[:160])
                 return False
             self.started = time.time()
+            crumb("play: started")
             return True
 
     def toggle_audio(self):
@@ -1995,6 +2030,7 @@ class AuraProIOSApp(App):
 
 if __name__ == "__main__":
     try:
+        crumb("main: module loaded, starting app")
         ExceptionManager.add_handler(SafeHandler())
         AuraProIOSApp().run()
     except Exception:
