@@ -10,9 +10,9 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -22,7 +22,7 @@ jobs:
           pip install kivy-ios "cython<3"
 
       - name: Cache Kivy toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             dist
@@ -59,10 +59,10 @@ jobs:
         run: |
           APP=$(find aura-ios/build/Build/Products -name "*.app" -maxdepth 3 | head -n1)
           echo "Found $APP"
-          mkdir Payload && cp -R "$APP" Payload/
+          mkdir -p Payload && cp -R "$APP" Payload/
           zip -qr aura.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aura-ipa
           path: aura.ipa
