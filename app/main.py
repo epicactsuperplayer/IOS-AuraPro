@@ -94,6 +94,42 @@ def crumb(msg):
         pass
 
 
+def fix_ios_metrics():
+    """On iOS, Kivy's dp()/sp() do `import ios`, which loads pyobjus. If pyobjus is broken in the
+    build (PyInit_pyobjus missing) every dp() call raises and the app dies. Here we hand Kivy the
+    screen scale ourselves through its own env overrides, so dp()/sp() never touch pyobjus."""
+    try:
+        from kivy.utils import platform
+        if platform != "ios":
+            return
+        if os.environ.get("KIVY_METRICS_DENSITY") and os.environ.get("KIVY_DPI"):
+            return
+        try:
+            import ios  # noqa: F401
+            return  # pyobjus works in this build: let Kivy do it
+        except Exception:
+            pass
+        density = 3.0  # iPhone 13 and most modern iPhones
+        try:
+            m = float(min(Window.width, Window.height))
+            if m <= 450:
+                density = 1.0          # window already reported in points
+            elif 320 <= m / 3.0 <= 440:
+                density = 3.0
+            elif 320 <= m / 2.0 <= 1100:
+                density = 2.0
+        except Exception:
+            pass
+        os.environ.setdefault("KIVY_METRICS_DENSITY", str(density))
+        os.environ.setdefault("KIVY_DPI", str(int(160 * density)))
+        crumb("metrics: pyobjus unusable, forced density %s" % density)
+    except Exception:
+        pass
+
+
+fix_ios_metrics()
+
+
 class SafeHandler(ExceptionHandler):
     """Keeps the app alive when a callback raises instead of closing it."""
 
@@ -1113,9 +1149,10 @@ class AuraProIOSApp(App):
             import traceback
             tb = traceback.format_exc()
             print(tb)
-            return Label(text=tb, font_size=sp(12), color=(1, 0.5, 0.5, 1),
+            log_error(tb)
+            return Label(text=tb, font_size=14, color=(1, 0.5, 0.5, 1),
                          halign="left", valign="top", markup=False,
-                         text_size=(Window.width - dp(20), None))
+                         text_size=(Window.width - 20, None))
 
     def _build(self):
         crumb("build: start")
@@ -1160,6 +1197,10 @@ class AuraProIOSApp(App):
 
     def on_start(self):
         crumb("on_start")
+        try:
+            crumb("audio providers: " + ", ".join(c.__name__ for c in SoundLoader._classes))
+        except Exception:
+            pass
         Clock.schedule_once(lambda dt: crumb("first frame drawn"), 0.6)
         self.media.activate_session()
         self.scan_ios_music_folder()
