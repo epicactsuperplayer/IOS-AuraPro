@@ -29,10 +29,10 @@ from kivy.core.audio import SoundLoader
 from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window, WindowBase
 
-# Keep Kivy's legacy keyboard-height hook from importing the optional `ios`
-# helper during touch dispatch. Native AVFoundation/MediaPlayer integration below
-# imports PyObjus directly; the workflow must build the pyobjus recipe. The trade-off
-# is that Kivy does not receive the native keyboard height for layout resizing.
+# Keep Kivy's keyboard-height helper from importing the optional legacy `ios`
+# module during touch dispatch. Native AVFoundation/MediaPlayer support is loaded
+# separately by IOSMediaBridge below. Trade-off: Kivy cannot resize for the native
+# keyboard height while this compatibility workaround is enabled.
 if sys.platform == "ios":
     WindowBase._get_ios_kheight = lambda self: 0
 from kivy.graphics import Color, Ellipse, Line, Rectangle, RoundedRectangle, Triangle
@@ -66,11 +66,12 @@ EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a", "*.aac", "*.opus")
 IMG_EXTS = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif")
 
 # ---- native iOS media features ----
-# The iOS workflow must compile the kivy-ios pyobjus recipe for these to work.
-# IOSMediaBridge catches import/initialization errors and keeps normal playback available.
-NATIVE_AUDIO_SESSION = True     # AVAudioSession playback category for background audio
-NATIVE_NOW_PLAYING = True       # lock-screen / Control Center metadata and progress
-NATIVE_REMOTE_COMMANDS = True   # lock-screen play, pause, next and previous controls
+# Enable these only in the iOS app. IOSMediaBridge handles missing PyObjus or
+# framework support without preventing the rest of Aura Pro from starting.
+IS_IOS = (sys.platform == "ios")
+NATIVE_AUDIO_SESSION = IS_IOS     # AVAudioSession playback category / background audio
+NATIVE_NOW_PLAYING = IS_IOS      # Lock Screen and Control Center metadata
+NATIVE_REMOTE_COMMANDS = IS_IOS  # Lock Screen play, pause, next and previous
 ENABLE_FONT_PATCH = False       # bundled-font fallback for CJK/Arabic etc.
 
 _ERR_LOGGED = [0]
@@ -674,7 +675,7 @@ def find_lyrics(title, artist, duration):
     def pick(items):
         best, score = None, None
         for it in items or []:
-            if it.get("instrumental"):
+            if not isinstance(it, dict) or it.get("instrumental"):
                 continue
             has = 0 if it.get("syncedLyrics") else (1 if it.get("plainLyrics") else 2)
             if has == 2:
@@ -727,10 +728,15 @@ class IOSMediaBridge:
         self.status = "iOS media: starting"
         self._handlers = []
         self._marker = marker
+        self._native_allowed = False
+        self._session = None
         self._info_center = None
         self._cmd_center = None
         self._NSNumber = None
         self._NSMutableDictionary = None
+        if not IS_IOS:
+            self.status = "iOS media: available on iOS only"
+            return
         if not (NATIVE_AUDIO_SESSION or NATIVE_NOW_PLAYING or NATIVE_REMOTE_COMMANDS):
             self.status = "iOS media: native features off"
             return
@@ -743,6 +749,7 @@ class IOSMediaBridge:
         except Exception:
             pass
         try:
+            self._native_allowed = True
             self._init_native()
         except Exception as e:
             self.status = "iOS media fallback: " + str(e).replace("\n", " ")[:110]
@@ -755,60 +762,76 @@ class IOSMediaBridge:
     def _init_native(self):
         from pyobjus import autoclass
         from pyobjus.dylib_manager import load_framework
-        load_framework("/System/Library/Frameworks/AVFoundation.framework")
-        load_framework("/System/Library/Frameworks/MediaPlayer.framework")
+
+        if NATIVE_AUDIO_SESSION:
+            load_framework("/System/Library/Frameworks/AVFoundation.framework")
+        if NATIVE_NOW_PLAYING or NATIVE_REMOTE_COMMANDS:
+            load_framework("/System/Library/Frameworks/MediaPlayer.framework")
+
         parts = []
         if NATIVE_AUDIO_SESSION:
             self.activate_session()
-            parts.append("background audio" if self.session_ok else "audio session failed")
+            parts.append("background audio" if self.session_ok else "audio session unavailable")
         if NATIVE_NOW_PLAYING:
             self._info_center = autoclass("MPNowPlayingInfoCenter").defaultCenter()
             self._NSNumber = autoclass("NSNumber")
             self._NSMutableDictionary = autoclass("NSMutableDictionary")
             self.available = True
-            parts.append("lock screen info")
+            parts.append("Lock Screen metadata")
         if NATIVE_REMOTE_COMMANDS:
             self._cmd_center = autoclass("MPRemoteCommandCenter").sharedCommandCenter()
-            self._bind_remote_commands()
-            parts.append("lock screen buttons")
-        self.status = "iOS: " + (", ".join(parts) if parts else "ready")
+            registered = self._bind_remote_commands()
+            parts.append("Lock Screen controls" if registered else "Lock Screen controls unavailable")
+        self.status = "iOS media: " + (", ".join(parts) if parts else "ready")
 
     def activate_session(self):
-        if not NATIVE_AUDIO_SESSION:
+        if not NATIVE_AUDIO_SESSION or not self._native_allowed:
             return False
         try:
             from pyobjus import autoclass
             session = autoclass("AVAudioSession").sharedInstance()
-            session.setCategory_error_("AVAudioSessionCategoryPlayback", None)
-            session.setActive_error_(True, None)
-            self.session_ok = True
+            category_ok = session.setCategory_error_("AVAudioSessionCategoryPlayback", None)
+            active_ok = session.setActive_error_(True, None) if category_ok else False
+            self.session_ok = bool(category_ok and active_ok)
+            self._session = session if self.session_ok else None
         except Exception:
             self.session_ok = False
         return self.session_ok
 
     def _bind_remote_commands(self):
-        if not self.on_command:
-            return
+        if not self.on_command or self._cmd_center is None:
+            return False
         try:
             from pyobjus import ObjCBlock
+        except Exception as e:
+            self.status = "iOS media: remote command bridge unavailable (" + str(e)[:70] + ")"
+            return False
 
-            def reg(cmd, action_name):
+        registered = 0
+
+        def reg(cmd, action_name):
+            nonlocal registered
+            try:
                 def handler(event):
-                    Clock.schedule_once(lambda dt, act=action_name: self.on_command(act), 0)
-                    return 0
+                    # on_command() schedules the actual player operation on Kivy's
+                    # main thread, so the Objective-C callback never touches widgets.
+                    self.on_command(action_name)
+                    return 0  # MPRemoteCommandHandlerStatusSuccess
 
-                blk = ObjCBlock(handler, "q@")
+                block = ObjCBlock(handler, "q@")
                 cmd.setEnabled_(True)
-                cmd.addTargetWithHandler_(blk)
-                self._handlers.append(blk)
+                cmd.addTargetWithHandler_(block)
+                self._handlers.append(block)  # Keep the block alive for iOS.
+                registered += 1
+            except Exception as e:
+                self.status = "iOS media: could not register " + action_name.lower() + " (" + str(e)[:55] + ")"
 
-            reg(self._cmd_center.playCommand(), "PLAY")
-            reg(self._cmd_center.pauseCommand(), "PAUSE")
-            reg(self._cmd_center.togglePlayPauseCommand(), "TOGGLE")
-            reg(self._cmd_center.nextTrackCommand(), "NEXT")
-            reg(self._cmd_center.previousTrackCommand(), "PREV")
-        except Exception:
-            pass
+        reg(self._cmd_center.playCommand(), "PLAY")
+        reg(self._cmd_center.pauseCommand(), "PAUSE")
+        reg(self._cmd_center.togglePlayPauseCommand(), "TOGGLE")
+        reg(self._cmd_center.nextTrackCommand(), "NEXT")
+        reg(self._cmd_center.previousTrackCommand(), "PREV")
+        return registered == 5
 
     def update_now_playing(self, title, artist, pos, length, playing, cover_path=""):
         if not self.available:
@@ -1182,6 +1205,8 @@ class AuraProIOSApp(App):
         self.sound, self.paused = None, False
         self.lock = threading.RLock()
         self._lyr_miss = set()
+        self._lyr_pending = set()
+        self._lyr_memory = {}
         self.play_error = None
         self.shuffle_on = self.repeat_on = False
         self.lines, self.times, self.last_line = [], [], -1
@@ -1224,10 +1249,13 @@ class AuraProIOSApp(App):
         self.refresh()
 
     def on_pause(self):
+        # Returning True lets Kivy remain alive in the background. The iOS audio
+        # session and UIBackgroundModes=audio (in Info.plist) are also required.
         try:
+            self.media.activate_session()
             self.refresh_now_playing()
-        except Exception:
-            pass
+        except Exception as e:
+            crumb("background media update failed: " + str(e)[:100])
         return True
 
     def on_stop(self):
@@ -1237,8 +1265,11 @@ class AuraProIOSApp(App):
             pass
 
     def on_resume(self):
-        self.media.activate_session()
-        self.refresh_now_playing()
+        try:
+            self.media.activate_session()
+            self.refresh_now_playing()
+        except Exception as e:
+            crumb("resume media update failed: " + str(e)[:100])
 
     def show(self, name, direction):
         self.sm.transition.direction = direction
@@ -2019,6 +2050,8 @@ class AuraProIOSApp(App):
             self.render_synced(-1)
         elif self.lines:
             self.set_lyrics_text("\n".join(self.lines))
+        elif path in self._lyr_memory:
+            self._apply_downloaded_lyrics(path, self._lyr_memory[path])
         elif path in self._lyr_miss:
             self.set_lyrics_text("No lyrics found for this song.\nPut a .lrc or .txt file with the\nsame name next to it.")
         else:
@@ -2026,6 +2059,9 @@ class AuraProIOSApp(App):
             self.fetch_lyrics(path)
 
     def fetch_lyrics(self, path):
+        if path in self._lyr_pending:
+            return
+        self._lyr_pending.add(path)
         title, artist, _ = self.info(path)
         with self.lock:
             try:
@@ -2048,18 +2084,32 @@ class AuraProIOSApp(App):
                     f.write(res[1])
             except Exception:
                 pass
-            Clock.schedule_once(lambda dt: self._lyrics_ready(path), 0)
+            Clock.schedule_once(lambda dt: self._lyrics_ready(path, res), 0)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _current_path(self):
         return self.songs[self.cur] if 0 <= self.cur < len(self.songs) else None
 
-    def _lyrics_ready(self, path):
+    def _lyrics_ready(self, path, result):
+        self._lyr_pending.discard(path)
+        self._lyr_memory[path] = result
         if self._current_path() == path:
-            self.load_lyrics(path)
+            self._apply_downloaded_lyrics(path, result)
+
+    def _apply_downloaded_lyrics(self, path, result):
+        kind, text = result
+        parsed = parse_lrc(text) if kind == "lrc" else []
+        self.last_line = -1
+        self.times = [t for t, _ in parsed]
+        self.lines = [line or "..." for _, line in parsed] if parsed else text.splitlines()
+        if self.times:
+            self.render_synced(-1)
+        else:
+            self.set_lyrics_text("\n".join(self.lines))
 
     def _lyrics_failed(self, path, offline):
+        self._lyr_pending.discard(path)
         if not offline:
             self._lyr_miss.add(path)
         if self._current_path() == path and not self.lines:
