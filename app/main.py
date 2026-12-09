@@ -27,7 +27,14 @@ from kivy.base import ExceptionHandler, ExceptionManager
 from kivy.clock import Clock
 from kivy.core.audio import SoundLoader
 from kivy.core.image import Image as CoreImage
-from kivy.core.window import Window
+from kivy.core.window import Window, WindowBase
+
+# PyObjus is broken in this iOS build. Kivy calls this method during every
+# touch event to read the iOS keyboard height, which otherwise repeatedly
+# imports `ios` and raises PyInit_pyobjus. Return 0 to keep touch dispatch alive.
+# Trade-off: Kivy will not receive the native keyboard height for layout resizing.
+if sys.platform == "ios":
+    WindowBase._get_ios_kheight = lambda self: 0
 from kivy.graphics import Color, Ellipse, Line, Rectangle, RoundedRectangle, Triangle
 from kivy.metrics import dp, sp
 from kivy.properties import ListProperty, NumericProperty, ObjectProperty, StringProperty
