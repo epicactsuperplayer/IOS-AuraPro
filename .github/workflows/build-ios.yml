@@ -28,10 +28,10 @@ jobs:
             dist
             build
             .cache
-          key: kivy-ios-${{ runner.os }}-py311-kivy-plyer-v1
+          key: kivy-ios-${{ runner.os }}-py311-kivy-plyer-pyobjus-v2
 
       - name: Build Kivy toolchain
-        run: toolchain build python3 kivy plyer
+        run: toolchain build python3 kivy plyer pyobjus
 
       - name: Create Xcode project
         run: toolchain create aura "$GITHUB_WORKSPACE/app"
