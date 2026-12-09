@@ -9,6 +9,14 @@ import zlib
 import random
 import shutil
 import colorsys
+import sys
+
+# Set Kivy's metrics overrides BEFORE importing Kivy. On iOS, Kivy's default
+# DPI detection imports the native `ios` module (PyObjus), which may be broken
+# in some packaged builds. This keeps dp()/sp() from triggering that import.
+if sys.platform == "ios":
+    os.environ.setdefault("KIVY_METRICS_DENSITY", "3")
+    os.environ.setdefault("KIVY_DPI", "480")
 import threading
 import urllib.parse
 import urllib.request
