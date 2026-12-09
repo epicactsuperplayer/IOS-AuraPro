@@ -29,10 +29,10 @@ from kivy.core.audio import SoundLoader
 from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window, WindowBase
 
-# PyObjus is broken in this iOS build. Kivy calls this method during every
-# touch event to read the iOS keyboard height, which otherwise repeatedly
-# imports `ios` and raises PyInit_pyobjus. Return 0 to keep touch dispatch alive.
-# Trade-off: Kivy will not receive the native keyboard height for layout resizing.
+# Keep Kivy's legacy keyboard-height hook from importing the optional `ios`
+# helper during touch dispatch. Native AVFoundation/MediaPlayer integration below
+# imports PyObjus directly; the workflow must build the pyobjus recipe. The trade-off
+# is that Kivy does not receive the native keyboard height for layout resizing.
 if sys.platform == "ios":
     WindowBase._get_ios_kheight = lambda self: 0
 from kivy.graphics import Color, Ellipse, Line, Rectangle, RoundedRectangle, Triangle
@@ -65,10 +65,12 @@ CLEAR = (0, 0, 0, 0)
 EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a", "*.aac", "*.opus")
 IMG_EXTS = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif")
 
-# ---- safety switches for native iOS features (set False to turn one off) ----
-NATIVE_AUDIO_SESSION = False    # background playback, ignores silent switch (turn on after it runs stable)
-NATIVE_NOW_PLAYING = False      # lock-screen title / artist / progress
-NATIVE_REMOTE_COMMANDS = False  # lock-screen buttons (ObjC blocks: least stable)
+# ---- native iOS media features ----
+# The iOS workflow must compile the kivy-ios pyobjus recipe for these to work.
+# IOSMediaBridge catches import/initialization errors and keeps normal playback available.
+NATIVE_AUDIO_SESSION = True     # AVAudioSession playback category for background audio
+NATIVE_NOW_PLAYING = True       # lock-screen / Control Center metadata and progress
+NATIVE_REMOTE_COMMANDS = True   # lock-screen play, pause, next and previous controls
 ENABLE_FONT_PATCH = False       # bundled-font fallback for CJK/Arabic etc.
 
 _ERR_LOGGED = [0]
