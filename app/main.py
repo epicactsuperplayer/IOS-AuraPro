@@ -20,6 +20,8 @@ if sys.platform == "ios":
 import threading
 import urllib.parse
 import urllib.request
+import urllib.error
+import hashlib
 from bisect import bisect_right
 
 from kivy.app import App
@@ -52,7 +54,7 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.slider import Slider
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
-from kivy.utils import escape_markup
+from kivy.utils import escape_markup, platform as KIVY_PLATFORM
 
 
 def hexc(h):
@@ -62,13 +64,13 @@ def hexc(h):
 BG, ELEV, CARD = hexc("#121212"), hexc("#181818"), hexc("#282828")
 WHITE, MUTED, GREEN = (1, 1, 1, 1), hexc("#b3b3b3"), hexc("#1db954")
 CLEAR = (0, 0, 0, 0)
-EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a", "*.aac", "*.opus")
+EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a", "*.aac", "*.opus", "*.mp4", "*.aiff", "*.aif", "*.caf", "*.m4b", "*.mp2")
 IMG_EXTS = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif")
 
 # ---- native iOS media features ----
 # Enable these only in the iOS app. IOSMediaBridge handles missing PyObjus or
 # framework support without preventing the rest of Aura Pro from starting.
-IS_IOS = (sys.platform == "ios")
+IS_IOS = (sys.platform == "ios" or KIVY_PLATFORM == "ios")
 NATIVE_AUDIO_SESSION = IS_IOS     # AVAudioSession playback category / background audio
 NATIVE_NOW_PLAYING = IS_IOS      # Lock Screen and Control Center metadata
 NATIVE_REMOTE_COMMANDS = IS_IOS  # Lock Screen play, pause, next and previous
@@ -465,6 +467,10 @@ def parse_lrc(text):
         lyric = LRC.sub("", line).strip()
         for m, s in stamps:
             out.append((int(m) * 60 + float(s.replace(":", ".")), lyric))
+    offset = re.search(r"\[offset:\s*([+-]?\d+)\s*\]", text, re.I)
+    if offset:
+        shift = int(offset.group(1)) / 1000.0
+        out = [(max(0.0, t + shift), line) for t, line in out]
     out.sort(key=lambda x: x[0])
     return out
 
@@ -790,7 +796,8 @@ class IOSMediaBridge:
         try:
             from pyobjus import autoclass
             session = autoclass("AVAudioSession").sharedInstance()
-            category_ok = session.setCategory_error_("AVAudioSessionCategoryPlayback", None)
+            from pyobjus import objc_str
+            category_ok = session.setCategory_error_(objc_str("AVAudioSessionCategoryPlayback"), None)
             active_ok = session.setActive_error_(True, None) if category_ok else False
             self.session_ok = bool(category_ok and active_ok)
             self._session = session if self.session_ok else None
@@ -839,14 +846,15 @@ class IOSMediaBridge:
         try:
             info = self._NSMutableDictionary.alloc().init()
             num = self._NSNumber.numberWithDouble_
-            info.setObject_forKey_(title or "Aura Pro", "title")
-            info.setObject_forKey_(artist or "Unknown artist", "artist")
-            info.setObject_forKey_(num(max(0.0, float(length or 0.0))), "playbackDuration")
-            info.setObject_forKey_(num(max(0.0, float(pos or 0.0))), "MPNowPlayingInfoPropertyElapsedPlaybackTime")
-            info.setObject_forKey_(num(1.0 if playing else 0.0), "MPNowPlayingInfoPropertyPlaybackRate")
+            from pyobjus import objc_str
+            info.setObject_forKey_(objc_str(title or "Aura Pro"), objc_str("title"))
+            info.setObject_forKey_(objc_str(artist or "Unknown artist"), objc_str("artist"))
+            info.setObject_forKey_(num(max(0.0, float(length or 0.0))), objc_str("playbackDuration"))
+            info.setObject_forKey_(num(max(0.0, float(pos or 0.0))), objc_str("MPNowPlayingInfoPropertyElapsedPlaybackTime"))
+            info.setObject_forKey_(num(1.0 if playing else 0.0), objc_str("MPNowPlayingInfoPropertyPlaybackRate"))
             self._info_center.setNowPlayingInfo_(info)
-        except Exception:
-            pass
+        except Exception as e:
+            log_error("Fallback Now Playing: " + str(e))
 
     def clear_now_playing(self):
         if not self.available:
@@ -857,7 +865,150 @@ class IOSMediaBridge:
             pass
 
 
-# ---------- iOS Audio Engine (Kivy SoundLoader / AVFoundation) ----------
+# ---------- Native queue bridge (compiled AuraNativePlayer.m on iOS) ----------
+class NativeQueueClient:
+    """The native player owns the queue and remote commands even when Kivy sleeps.
+    Only JSON requests cross the Objective-C runtime bridge; no Python callbacks.
+    """
+
+    def __init__(self):
+        import ctypes as C
+        self.C = C
+        try:
+            self.objc = C.CDLL(None)
+            self.objc.objc_getClass
+        except (AttributeError, OSError):
+            self.objc = C.CDLL("/usr/lib/libobjc.A.dylib")
+        ptr = C.c_void_p
+        self.objc.objc_getClass.argtypes = [C.c_char_p]
+        self.objc.objc_getClass.restype = ptr
+        self.objc.sel_registerName.argtypes = [C.c_char_p]
+        self.objc.sel_registerName.restype = ptr
+        # Fixed prototypes are important on arm64; never call objc_msgSend as variadic.
+        address = C.cast(self.objc.objc_msgSend, ptr).value
+        self.msg0 = C.CFUNCTYPE(ptr, ptr, ptr)(address)
+        self.msg_obj = C.CFUNCTYPE(ptr, ptr, ptr, ptr)(address)
+        self.msg_string = C.CFUNCTYPE(ptr, ptr, ptr, C.c_char_p)(address)
+        self.msg_utf8 = C.CFUNCTYPE(C.c_char_p, ptr, ptr)(address)
+        self.cls = self.objc.objc_getClass(b"AuraNativePlayer")
+        self.nsstring = self.objc.objc_getClass(b"NSString")
+        self.pool_class = self.objc.objc_getClass(b"NSAutoreleasePool")
+        if not self.cls or not self.nsstring or not self.pool_class:
+            raise RuntimeError("AuraNativePlayer.m is not linked into this IPA")
+        self._selectors = {}
+        self.status = "iOS: native audio queue + Lock Screen"
+        self.available = True
+        self.session_ok = True  # session activated by the native player when playback starts
+        self.snapshot = {}
+        response = self.request("status")
+        if not response.get("ok"):
+            raise RuntimeError(response.get("error") or "Native player did not initialise")
+
+    def selector(self, name):
+        if name not in self._selectors:
+            self._selectors[name] = self.objc.sel_registerName(name.encode("ascii"))
+        return self._selectors[name]
+
+    def request(self, action, **data):
+        # Kivy calls this on its UI thread. Native operations are serialized on iOS main.
+        pool = self.msg0(self.pool_class, self.selector("new"))
+        try:
+            payload = json.dumps(dict(data, action=action), ensure_ascii=False).encode("utf-8")
+            arg = self.msg_string(self.nsstring, self.selector("stringWithUTF8String:"), payload)
+            reply = self.msg_obj(self.cls, self.selector("requestJSON:"), arg)
+            raw = self.msg_utf8(reply, self.selector("UTF8String")) if reply else None
+            if not raw:
+                raise RuntimeError("No reply from native audio player")
+            state = json.loads(raw.decode("utf-8"))
+            if not isinstance(state, dict):
+                raise RuntimeError("Invalid native audio response")
+            if "id" in state:
+                self.snapshot = state
+            return state
+        finally:
+            if pool:
+                # drain returns void; give it a correct ABI signature.
+                self.C.CFUNCTYPE(None, self.C.c_void_p, self.C.c_void_p)(
+                    self.C.cast(self.objc.objc_msgSend, self.C.c_void_p).value
+                )(pool, self.selector("drain"))
+
+    # Compatibility with existing UI. Native code owns session and Now Playing.
+    def activate_session(self):
+        return True
+
+    def clear_now_playing(self):
+        pass
+
+    def update_now_playing(self, *args):
+        pass
+
+
+class NativeQueuePyObjus(NativeQueueClient):
+    """Alternate transport if this Python build does not expose ctypes/libffi."""
+
+    def __init__(self):
+        from pyobjus import autoclass, objc_str
+        self.cls = autoclass("AuraNativePlayer")
+        self.objc_str = objc_str
+        self.status = "iOS: native audio queue + Lock Screen"
+        self.available = self.session_ok = True
+        self.snapshot = {}
+        state = self.request("status")
+        if not state.get("ok"):
+            raise RuntimeError(state.get("error") or "Native player did not initialise")
+
+    def request(self, action, **data):
+        payload = json.dumps(dict(data, action=action), ensure_ascii=False)
+        result = self.cls.requestJSON_(self.objc_str(payload))
+        raw = result.UTF8String()
+        state = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        if not isinstance(state, dict):
+            raise RuntimeError("Invalid native audio response")
+        if "id" in state:
+            self.snapshot = state
+        return state
+
+
+class NativeQueueSound:
+    def __init__(self, client):
+        self.client = client
+
+    def pos(self):
+        return max(0.0, float(self.client.snapshot.get("position", 0)))
+
+    def length(self):
+        return max(0.0, float(self.client.snapshot.get("duration", 0)))
+
+    def playing(self):
+        return bool(self.client.snapshot.get("playing"))
+
+
+def detected_audio_suffix(path):
+    """Recognise common audio containers that are frequently mislabeled .mp3."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+        if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+            return ".wav"
+        if head[:4] == b"fLaC":
+            return ".flac"
+        if head[4:8] == b"ftyp":
+            return ".m4a"
+        if head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
+            return ".aiff"
+        if head[:4] == b"caff":
+            return ".caf"
+        if head[:4] == b"OggS":
+            return ".ogg"
+        if len(head) >= 2 and head[0] == 0xff and (head[1] & 0xf6) == 0xf0:
+            return ".aac"
+        # ID3 is metadata, not conclusive proof of an MP3 codec. Let AVFoundation probe it.
+    except OSError:
+        pass
+    return ""
+
+
+# ---------- fallback Audio Engine (Kivy SoundLoader) ----------
 class IOSAudioEngine:
     """Thin wrapper. No callbacks from audio threads: the app polls ended()/interrupted()
     on the main thread instead, which avoids cross-thread crashes."""
@@ -1153,15 +1304,22 @@ class SeekBar(Slider):
     dragging = False
 
     def on_touch_down(self, touch):
-        if self.collide_point(*touch.pos):
+        result = super().on_touch_down(touch)
+        if result and self.collide_point(*touch.pos) and not self.disabled and not getattr(touch, "is_mouse_scrolling", False):
             self.dragging = True
-        return super().on_touch_down(touch)
+            app = App.get_running_app()
+            self._drag_track = app._current_path() if app else None
+        return result
 
     def on_touch_up(self, touch):
-        if self.dragging:
+        owned = touch.grab_current is self
+        result = super().on_touch_up(touch)
+        if owned and self.dragging:
             self.dragging = False
-            App.get_running_app().seek(self.value)
-        return super().on_touch_up(touch)
+            app = App.get_running_app()
+            if app and self._drag_track == app._current_path():
+                app.seek(self.value)
+        return result
 
 
 def lbl(text, size=16, color=WHITE, bold=False, halign="left", **kw):
@@ -1180,7 +1338,7 @@ def cell(widget, size):
 
 
 class AuraProIOSApp(App):
-    AUDIO = (".mp3", ".ogg", ".wav", ".flac", ".m4a", ".aac", ".opus")
+    AUDIO = tuple(pattern[1:] for pattern in EXTS)
 
     def build(self):
         try:
@@ -1211,6 +1369,12 @@ class AuraProIOSApp(App):
         self.shuffle_on = self.repeat_on = False
         self.lines, self.times, self.last_line = [], [], -1
         self.started = 0.0
+        self.native = None
+        self._native_serial = -1
+        self._native_path = None
+        self._native_playlist = None
+        self._native_last_error = ""
+        self._alias_cache = {}
 
         self.sm = ScreenManager(transition=SlideTransition(duration=0.22))
         lib = Screen(name="library")
@@ -1222,13 +1386,26 @@ class AuraProIOSApp(App):
         self.sm.add_widget(lib)
         self.sm.add_widget(ply)
 
-        self.media = IOSMediaBridge(self.remote, os.path.join(self.user_data_dir, ".native_media_trying"))
+        if IS_IOS:
+            try:
+                self.native = NativeQueueClient()
+            except Exception as e:
+                crumb("ctypes audio bridge unavailable: " + str(e)[:150])
+                try:
+                    self.native = NativeQueuePyObjus()
+                except Exception as e2:
+                    log_error("Native queue unavailable: " + str(e) + " / " + str(e2))
+                    crumb("native queue unavailable: " + str(e2)[:150])
+        self.media = self.native or IOSMediaBridge(self.remote, os.path.join(self.user_data_dir, ".native_media_trying"))
+        if IS_IOS and not self.native:
+            self.media.status = "Fallback audio: rebuild IPA with AuraNativePlayer.m"
         self.status.text = self.media.status
         crumb("build: media bridge ok (%s)" % self.media.status)
 
         self.load_lib()
         crumb("build: library file loaded")
         self.scan_ios_music_folder()
+        self._native_sync_library()
         crumb("build: folder scanned, %d songs" % len(self.songs))
         self.refresh()
         crumb("build: song list drawn")
@@ -1266,8 +1443,16 @@ class AuraProIOSApp(App):
 
     def on_resume(self):
         try:
-            self.media.activate_session()
-            self.refresh_now_playing()
+            if self.native:
+                self._native_request("status")
+                self.tick(0)
+                n = len(self.songs)
+                self.scan_ios_music_folder()
+                if len(self.songs) != n:
+                    self.refresh()
+            else:
+                self.media.activate_session()
+                self.refresh_now_playing()
         except Exception as e:
             crumb("resume media update failed: " + str(e)[:100])
 
@@ -1520,8 +1705,9 @@ class AuraProIOSApp(App):
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f)
             os.replace(tmp, self.lib_path())
-        except Exception:
-            pass
+        except Exception as e:
+            log_error("Save library: " + str(e))
+        self._native_sync_library()
 
     def load_lib(self):
         self.removed = set()
@@ -1645,14 +1831,29 @@ class AuraProIOSApp(App):
             else:
                 safe_name = re.sub(r'[\\/:*?"<>|]', "_", os.path.basename(src_path))
                 dst = os.path.join(target_dir, safe_name)
+                if os.path.abspath(src_path) != os.path.abspath(dst) and os.path.exists(dst):
+                    # Keep distinct songs with the same basename without overwriting existing music.
+                    try:
+                        same = os.path.samefile(src_path, dst)
+                    except OSError:
+                        same = False
+                    if not same:
+                        stem, ext = os.path.splitext(safe_name)
+                        token = hashlib.sha256(os.path.abspath(src_path).encode("utf-8")).hexdigest()[:10]
+                        dst = os.path.join(target_dir, stem + "_" + token + ext)
             if os.path.abspath(src_path) != os.path.abspath(dst):
-                shutil.copy2(src_path, dst)
+                try:
+                    same = os.path.exists(dst) and os.path.samefile(src_path, dst)
+                except OSError:
+                    same = False
+                if not same:
+                    shutil.copy2(src_path, dst)
             # Copy matching sidecar .lrc / .txt lyrics file if next to the audio track
             if not is_cover:
                 src_base = os.path.splitext(src_path)[0]
                 dst_base = os.path.splitext(dst)[0]
                 for side_ext in (".lrc", ".txt"):
-                    if os.path.exists(src_base + side_ext):
+                    if os.path.exists(src_base + side_ext) and src_base != dst_base:
                         try:
                             shutil.copy2(src_base + side_ext, dst_base + side_ext)
                         except Exception:
@@ -1761,9 +1962,13 @@ class AuraProIOSApp(App):
             else:
                 self.meta.pop(path, None)
             self.save_lib()
+            self._lyr_miss.discard(path)
             self.refresh()
-            self.apply_info()
-            self.sync_ui()
+            if self._current_path() == path:
+                self.apply_info()
+                if not self.lines:
+                    self.load_lyrics(path)
+                self.sync_ui()
             pop.dismiss()
 
         row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(8))
@@ -1772,8 +1977,118 @@ class AuraProIOSApp(App):
         box.add_widget(row)
         pop.open()
 
+    # ----- native queue (UI is a view of native playback state) -----
+    def _audio_path(self, path):
+        try:
+            st = os.stat(path)
+            key = (path, st.st_size, st.st_mtime_ns)
+            if key in self._alias_cache:
+                return self._alias_cache[key]
+            detected = detected_audio_suffix(path)
+            ext = os.path.splitext(path)[1].lower()
+            compatible = ({".m4a", ".m4b", ".mp4"}, {".aiff", ".aif"}, {".ogg", ".opus"})
+            if not detected or detected == ext or any(ext in group and detected in group for group in compatible):
+                result = path
+            else:
+                # Hardlink preferred: avoids copying large files and keeps the original safe.
+                folder = os.path.join(self.user_data_dir, "audio_aliases")
+                os.makedirs(folder, exist_ok=True)
+                name = hashlib.sha256(repr(key).encode("utf-8")).hexdigest() + detected
+                result = os.path.join(folder, name)
+                if not os.path.exists(result):
+                    try:
+                        os.link(path, result)
+                    except OSError:
+                        # Some file systems do not permit hardlinks; atomic copy as fallback.
+                        tmp = result + ".tmp"
+                        try:
+                            shutil.copyfile(path, tmp)
+                            os.replace(tmp, result)
+                        finally:
+                            if os.path.exists(tmp):
+                                os.unlink(tmp)
+                crumb("audio container corrected: " + os.path.basename(path) + " -> " + detected)
+            self._alias_cache[key] = result
+            return result
+        except Exception as e:
+            log_error("Audio format check: " + str(e))
+            return path
+
+    def _native_sync_library(self):
+        if not getattr(self, "native", None):
+            return
+        tracks = []
+        for path in self.songs:
+            t, a, c = self.info(path)
+            tracks.append({"id": path, "file": self._audio_path(path), "title": t, "artist": a, "cover": c or ""})
+        if tracks != self._native_playlist:
+            state = self._native_request("playlist", tracks=tracks)
+            if state and state.get("ok"):
+                self._native_playlist = tracks
+
+    def _native_request(self, action, **kwargs):
+        try:
+            state = self.native.request(action, **kwargs)
+            # Bridge exceptions may only return ok/error, not a playback snapshot.
+            if "id" in state:
+                self._native_apply(state)
+            error = str(state.get("error") or "")
+            if not state.get("ok") and not error:
+                error = "Audio command could not complete: " + action
+            if error and error != self._native_last_error:
+                log_error("Native audio: " + error)
+            self._native_last_error = error
+            self.native.status = ("Audio: " + error[:140]) if error else "iOS: native audio queue + Lock Screen"
+            self.status.text = self.native.status
+            if error and not self.sound:
+                self.title_lbl.text = "Can't play this file"
+                self.set_lyrics_text(error)
+            return state
+        except Exception as e:
+            log_error("Native audio request " + action + ": " + str(e))
+            self.status.text = "Native audio error: " + str(e)[:120]
+            return None
+
+    def _native_apply(self, state):
+        ident = state.get("id")
+        path = ident if ident in self.songs else None
+        serial = state.get("serial", -1)
+        changed = path != self._native_path
+        restarted = serial != self._native_serial
+        self._native_path, self._native_serial = path, serial
+        old_paused = self.paused
+        self.cur = self.songs.index(path) if path else -1
+        self.paused = bool(path) and not bool(state.get("playing"))
+        if path:
+            if not isinstance(self.sound, NativeQueueSound):
+                self.sound = NativeQueueSound(self.native)
+            if changed:
+                self.play_error = None
+                self.after_play()
+                self.seekbar.value = 0
+                self.mini_line.frac = 0
+            elif restarted:
+                self.last_line = -2
+                self.seekbar.value = 0
+                self.mini_line.frac = 0
+                self.sync_ui()
+            elif old_paused != self.paused:
+                self.sync_ui()
+        elif self.sound is not None or changed:
+            self.sound = None
+            self.lines, self.times, self.last_line = [], [], -1
+            self.seekbar.value, self.mini_line.frac = 0, 0
+            self.t_cur.text = self.t_dur.text = "0:00"
+            self.set_lyrics_text("No song playing.")
+            self.refresh()
+            self.sync_ui()
+
     # ----- playback -----
     def drop_sound(self):
+        if self.native:
+            self._native_request("stop")
+            self.sound = None
+            return
         with self.lock:
             if self.sound:
                 try:
@@ -1785,7 +2100,6 @@ class AuraProIOSApp(App):
     def make_engine(self, path):
         errs = []
         try:
-            holder = {}
             eng = IOSAudioEngine(path, loop=self.repeat_on)
             return eng, errs
         except Exception as e:
@@ -1793,6 +2107,12 @@ class AuraProIOSApp(App):
         return None, errs
 
     def play_audio(self, i):
+        if self.native:
+            if not 0 <= i < len(self.songs):
+                return False
+            self._native_sync_library()
+            state = self._native_request("play", id=self.songs[i])
+            return bool(state and state.get("ok"))
         with self.lock:
             if not (0 <= i < len(self.songs)):
                 return False
@@ -1807,6 +2127,7 @@ class AuraProIOSApp(App):
             eng, errs = self.make_engine(p)
             crumb("play: engine ready" if eng else "play: engine failed")
             if not eng:
+                self.cur, self.paused = -1, False
                 self.play_error = ("Can't play this file", "\n".join(errs))
                 return False
             self.sound, self.cur, self.paused = eng, i, False
@@ -1814,6 +2135,7 @@ class AuraProIOSApp(App):
                 eng.start()
             except Exception as e:
                 self.drop_sound()
+                self.cur, self.paused = -1, False
                 self.play_error = ("Can't play this file", str(e).replace("\n", " ")[:160])
                 return False
             self.started = time.time()
@@ -1821,6 +2143,10 @@ class AuraProIOSApp(App):
             return True
 
     def toggle_audio(self):
+        if self.native:
+            self._native_sync_library()
+            state = self._native_request("pause" if self.sound and not self.paused else "resume")
+            return bool(state and state.get("ok"))
         with self.lock:
             if not self.sound:
                 return bool(self.songs) and self.play_audio(0)
@@ -1835,14 +2161,30 @@ class AuraProIOSApp(App):
             return False
 
     def step_audio(self, d):
+        if self.native:
+            self._native_sync_library()
+            state = self._native_request("next" if d > 0 else "prev")
+            return bool(state and state.get("ok"))
         with self.lock:
             if not self.songs:
                 return False
+            n = len(self.songs)
             if self.shuffle_on:
-                return self.play_audio(random.randrange(len(self.songs)))
-            return self.play_audio((self.cur + d) % len(self.songs))
+                order = [i for i in range(n) if i != self.cur]
+                random.shuffle(order)
+                if 0 <= self.cur < n:
+                    order.append(self.cur)
+            else:
+                first = self.cur + d if self.cur >= 0 else (0 if d > 0 else n - 1)
+                order = [(first + j * d) % n for j in range(n)]
+            for i in order:
+                if self.play_audio(i):
+                    return True
+            return False
 
     def refresh_now_playing(self):
+        if self.native:
+            return  # native player publishes metadata even while Python is suspended
         with self.lock:
             if self.sound is None or not (0 <= self.cur < len(self.songs)):
                 self.media.clear_now_playing()
@@ -1858,6 +2200,7 @@ class AuraProIOSApp(App):
 
     def after_play(self):
         if self.play_error:
+            self.sync_ui()
             self.title_lbl.text = self.play_error[0]
             self.set_lyrics_text(self.play_error[1])
             return
@@ -1869,10 +2212,16 @@ class AuraProIOSApp(App):
         self.sync_ui()
 
     def play(self, i):
+        if self.native:
+            self.play_audio(i)
+            return
         if self.play_audio(i) or self.play_error:
             self.after_play()
 
     def toggle(self):
+        if self.native:
+            self.toggle_audio()
+            return
         changed = self.toggle_audio()
         if changed:
             self.after_play()
@@ -1880,13 +2229,27 @@ class AuraProIOSApp(App):
             self.sync_ui()
 
     def step(self, d):
+        if self.native:
+            self.step_audio(d)
+            return
         if self.step_audio(d) or self.play_error:
             self.after_play()
 
     def seek(self, frac):
+        frac = max(0.0, min(1.0, float(frac)))
+        if self.native:
+            if self.sound and self.sound.length() > 0:
+                self._native_request("seek", seconds=frac * self.sound.length())
+                self.tick(0)
+            return
         with self.lock:
             if self.sound and self.sound.length() > 0:
-                self.sound.seek(frac * self.sound.length())
+                try:
+                    self.sound.seek(frac * self.sound.length())
+                except Exception as e:
+                    log_error("Seek failed: " + str(e))
+                    self.status.text = "This audio provider could not seek"
+        self.tick(0)
         self.refresh_now_playing()
 
     def on_track_end(self, eng):
@@ -1918,7 +2281,10 @@ class AuraProIOSApp(App):
         self.refresh_now_playing()
 
     def watch(self, dt):
-        """Main-thread poll (replaces the old background thread)."""
+        """UI state poll; native iOS playback does not depend on it."""
+        if self.native:
+            self._native_request("status")
+            return
         changed = False
         try:
             with self.lock:
@@ -1966,10 +2332,15 @@ class AuraProIOSApp(App):
     def flip_shuffle(self):
         self.shuffle_on = not self.shuffle_on
         self.b_shuf.color = list(GREEN if self.shuffle_on else MUTED)
+        if self.native:
+            self._native_request("shuffle", enabled=self.shuffle_on)
 
     def flip_repeat(self):
         self.repeat_on = not self.repeat_on
         self.b_rep.color = list(GREEN if self.repeat_on else MUTED)
+        if self.native:
+            self._native_request("repeat", enabled=self.repeat_on)
+            return
         with self.lock:
             if self.sound:
                 try:
@@ -1991,12 +2362,15 @@ class AuraProIOSApp(App):
         else:
             self.media.clear_now_playing()
             self.title_lbl.text = "Nothing playing"
+            self.sub_lbl.text = "Your music"
+            self.t_cur.text = self.t_dur.text = "0:00"
+            self.seekbar.value = self.mini_line.frac = 0
         self.status.text = self.media.status
 
     def tick(self, dt):
         with self.lock:
             s = self.sound
-            if not s or self.paused:
+            if not s or (self.native and self.native.snapshot.get("seeking")):
                 return
             try:
                 pos, length = s.pos(), s.length()
@@ -2023,8 +2397,16 @@ class AuraProIOSApp(App):
             os.makedirs(d, exist_ok=True)
         except Exception:
             pass
-        key = "%08x" % (zlib.crc32(path.encode("utf-8")) & 0xffffffff)
-        return os.path.join(d, key)
+        key = "%08x" % (zlib.crc32(self.enc(path).encode("utf-8")) & 0xffffffff)
+        old = os.path.join(d, "%08x" % (zlib.crc32(path.encode("utf-8")) & 0xffffffff))
+        new = os.path.join(d, key)
+        for suffix in (".lrc", ".txt"):
+            if old != new and os.path.exists(old + suffix) and not os.path.exists(new + suffix):
+                try:
+                    shutil.copyfile(old + suffix, new + suffix)
+                except OSError:
+                    pass
+        return new
 
     def _read_lyrics_files(self, bases):
         for base in bases:
