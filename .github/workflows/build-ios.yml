@@ -20,6 +20,7 @@ jobs:
         run: |
           brew install autoconf automake libtool pkg-config
           pip install kivy-ios "cython<3"
+          gem install --user-install xcodeproj --no-document
 
       - name: Cache Kivy toolchain
         uses: actions/cache@v6
@@ -33,19 +34,36 @@ jobs:
       - name: Build Kivy toolchain
         run: toolchain build python3 kivy plyer pyobjus
 
+      - name: Check Python source and audio regression tests
+        run: |
+          python -m py_compile app/main.py
+          python tests/test_audio_logic.py
+
       - name: Create Xcode project
         run: toolchain create aura "$GITHUB_WORKSPACE/app"
 
+      - name: Add native iOS audio player
+        run: ruby ios-native/install_native.rb aura-ios/aura.xcodeproj ios-native/AuraNativePlayer.m
+
       - name: Patch Info.plist (Files access + background audio)
         run: |
-          PL=$(find aura-ios -maxdepth 1 -name "*Info.plist" | head -n1)
-          echo "Using $PL"
-          PB=/usr/libexec/PlistBuddy
-          $PB -c "Add :UIFileSharingEnabled bool true" "$PL" || $PB -c "Set :UIFileSharingEnabled true" "$PL"
-          $PB -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PL" || $PB -c "Set :LSSupportsOpeningDocumentsInPlace true" "$PL"
-          $PB -c "Add :UIBackgroundModes array" "$PL" || true
-          $PB -c "Add :UIBackgroundModes:0 string audio" "$PL" || true
-          $PB -c "Print" "$PL"
+          python - <<'PY'
+          import pathlib, plistlib
+          paths = sorted(pathlib.Path('aura-ios').glob('*Info.plist'))
+          if len(paths) != 1:
+              raise SystemExit(f'Expected one Info.plist, found {paths}')
+          path = paths[0]
+          with path.open('rb') as f:
+              data = plistlib.load(f)
+          data['UIFileSharingEnabled'] = True
+          data['LSSupportsOpeningDocumentsInPlace'] = True
+          modes = data.setdefault('UIBackgroundModes', [])
+          if 'audio' not in modes:
+              modes.append('audio')
+          with path.open('wb') as f:
+              plistlib.dump(data, f, sort_keys=False)
+          print(f'Patched {path}: {modes}')
+          PY
 
       - name: Build unsigned app
         working-directory: aura-ios
@@ -55,10 +73,22 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package .ipa
+      - name: Package .ipa and verify native audio
         run: |
-          APP=$(find aura-ios/build/Build/Products -name "*.app" -maxdepth 3 | head -n1)
-          echo "Found $APP"
+          APP=$(find aura-ios/build/Build/Products -maxdepth 3 -type d -name "*.app" | head -n1)
+          test -n "$APP" && test -d "$APP"
+          python - "$APP" <<'PY'
+          import pathlib, plistlib, subprocess, sys
+          app = pathlib.Path(sys.argv[1])
+          with (app / 'Info.plist').open('rb') as f:
+              info = plistlib.load(f)
+          assert 'audio' in info.get('UIBackgroundModes', []), 'Background audio missing from packaged IPA'
+          binary = app / info['CFBundleExecutable']
+          # ObjC runtime metadata remains even when normal symbols are stripped.
+          objc = subprocess.check_output(['xcrun', 'otool', '-ov', str(binary)], text=True, errors='replace')
+          assert 'AuraNativePlayer' in objc, 'Native player not linked into packaged IPA'
+          print('Verified background audio mode and native player class')
+          PY
           mkdir -p Payload && cp -R "$APP" Payload/
           zip -qr aura.ipa Payload
 
