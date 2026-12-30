@@ -1253,6 +1253,14 @@ class Icon(ButtonBehavior, Widget):
             elif k == "dots":
                 for dx in (-s * 0.8, 0, s * 0.8):
                     Ellipse(pos=(cx + dx - dp(2), cy - dp(2)), size=(dp(4), dp(4)))
+            elif k == "home":
+                Line(points=[cx - s, cy, cx, cy + s, cx + s, cy], width=dp(1.8))
+                Line(points=[cx - s * 0.7, cy + s * 0.25, cx - s * 0.7, cy - s * 0.8,
+                             cx + s * 0.7, cy - s * 0.8, cx + s * 0.7, cy + s * 0.25], width=dp(1.8))
+            elif k == "library":
+                for dx in (-s * 0.7, 0):
+                    Line(points=[cx + dx, cy - s * 0.8, cx + dx, cy + s * 0.8], width=dp(1.8))
+                Line(points=[cx + s * 0.45, cy + s * 0.8, cx + s, cy - s * 0.8], width=dp(1.8))
             elif k == "more":
                 for dy in (-s * 0.8, 0, s * 0.8):
                     Ellipse(pos=(cx - dp(2.2), cy + dy - dp(2.2)), size=(dp(4.4), dp(4.4)))
@@ -1385,7 +1393,7 @@ class AuraProIOSApp(App):
         self.songs, self.cur = [], -1
         self.meta = {}
         self.folders = []
-        self.tab, self.editing = "songs", False
+        self.page, self.tab, self.editing = "home", "songs", False
         self.open_folder = None  # folder on screen
         self.queue = None        # folder being played (None = all songs)
         self.removed = set()
@@ -1580,6 +1588,7 @@ class AuraProIOSApp(App):
         self.edit_btn = self.text_btn("Edit", self.toggle_edit, "right")
         plus = Icon("plus", color=GREEN, size_hint_x=None, width=dp(40))
         plus.bind(on_release=lambda *_: self.add_music())
+        self.plus_btn = plus
         for w in (self.back_btn, Widget(), self.edit_btn, plus):
             nav.add_widget(w)
         box.add_widget(nav)
@@ -1595,6 +1604,7 @@ class AuraProIOSApp(App):
             self.seg[key] = b
             seg.add_widget(b)
         box.add_widget(seg)
+        self.seg_card = seg
 
         self.count_lbl = lbl("", 13, MUTED, size_hint_y=None, height=dp(22))
         box.add_widget(self.count_lbl)
@@ -1627,6 +1637,24 @@ class AuraProIOSApp(App):
         self.mini.add_widget(self.mini_line)
         self.mini.bind(on_release=lambda *_: self.show("player", "up"))
         box.add_widget(self.mini)
+
+        bar = BoxLayout(size_hint_y=None, height=dp(54))
+        self.nav = {}
+        for key, text in (("home", "Home"), ("library", "Library"), ("about", "Aura Pro")):
+            item = TapCard(orientation="vertical", bg=CLEAR, spacing=dp(2))
+            go = lambda *_, k=key: self.set_page(k)
+            if key == "about":
+                pic = KImage(texture=logo_tex())
+            else:
+                pic = Icon(key, color=MUTED)
+                pic.bind(on_release=go)
+            text_lbl = lbl(text, 11, MUTED, halign="center", size_hint_y=None, height=dp(16))
+            item.add_widget(pic)
+            item.add_widget(text_lbl)
+            item.bind(on_release=go)
+            self.nav[key] = (pic, text_lbl)
+            bar.add_widget(item)
+        box.add_widget(bar)
         return box
 
     def set_mini(self, on):
@@ -1697,8 +1725,54 @@ class AuraProIOSApp(App):
         tile.bind(on_release=lambda *_: self.enter_folder(folder) if folder else self.ask_name())
         return tile
 
+    def set_page(self, page):
+        self.page, self.open_folder, self.editing = page, None, False
+        self.list_scroll.scroll_y = 1
+        self.refresh()
+
+    def show_widget_if(self, w, on, height):
+        w.height, w.opacity, w.disabled = (height if on else 0), (1 if on else 0), not on
+
+    def draw_home(self):
+        hour = time.localtime().tm_hour
+        self.head_lbl.text = "Good morning" if hour < 12 else ("Good afternoon" if hour < 18 else "Good evening")
+        self.grid.cols, self.grid.spacing = 1, dp(8)
+        if self.folders:
+            self.grid.add_widget(lbl("Your folders", 20, WHITE, True, size_hint_y=None, height=dp(34)))
+            tiles = GridLayout(cols=2, spacing=dp(12), size_hint_y=None)
+            tiles.bind(minimum_height=tiles.setter("height"))
+            for f in self.folders[:4]:
+                tiles.add_widget(self.folder_tile(f))
+            self.grid.add_widget(tiles)
+        if self.songs:
+            self.grid.add_widget(lbl("Your songs", 20, WHITE, True, size_hint_y=None, height=dp(34)))
+            for i, path in enumerate(self.songs[:6]):
+                self.grid.add_widget(self.make_row(i, path))
+        else:
+            self.grid.add_widget(self.plain_row("Add Music", self.add_music))
+
+    def draw_about(self):
+        self.head_lbl.text = "Aura Pro"
+        self.grid.cols, self.grid.spacing = 1, dp(8)
+        self.grid.add_widget(KImage(texture=logo_tex(), size_hint_y=None, height=dp(160)))
+        self.grid.add_widget(lbl("Music Player by Bytestorm", 15, MUTED, halign="center",
+                                 size_hint_y=None, height=dp(30)))
+
     def refresh(self):
         self.grid.clear_widgets()
+        for key, (pic, text_lbl) in self.nav.items():
+            text_lbl.color = WHITE if key == self.page else MUTED
+            if key != "about":
+                pic.color = list(WHITE if key == self.page else MUTED)
+        in_library = self.page == "library"
+        self.show_widget_if(self.seg_card, in_library, dp(36))
+        self.show_widget_if(self.count_lbl, in_library, dp(22))
+        self.plus_btn.opacity, self.plus_btn.disabled = (1 if in_library else 0), not in_library
+        if not in_library:
+            self.back_btn.text = self.edit_btn.text = ""
+            self.back_btn.disabled = self.edit_btn.disabled = True
+            self.draw_home() if self.page == "home" else self.draw_about()
+            return
         folder = self.open_folder
         tiles = self.tab == "folders" and not folder
         self.grid.cols = 2 if tiles else 1
@@ -1733,6 +1807,7 @@ class AuraProIOSApp(App):
         self.refresh()
 
     def enter_folder(self, folder):
+        self.page, self.tab = "library", "folders"
         self.open_folder, self.editing = folder, False
         self.refresh()
 
