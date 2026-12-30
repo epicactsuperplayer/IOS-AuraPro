@@ -1227,6 +1227,8 @@ class Icon(ButtonBehavior, Widget):
                 Line(points=[cx - t, cy + t, cx + t, cy - t], width=w)
             elif k == "down":
                 Line(points=[cx - s, cy + s * 0.35, cx, cy - s * 0.35, cx + s, cy + s * 0.35], width=dp(2.2))
+            elif k == "up":
+                Line(points=[cx - s, cy - s * 0.35, cx, cy + s * 0.35, cx + s, cy - s * 0.35], width=dp(2.2))
             elif k == "more":
                 for dy in (-s * 0.8, 0, s * 0.8):
                     Ellipse(pos=(cx - dp(2.2), cy + dy - dp(2.2)), size=(dp(4.4), dp(4.4)))
@@ -1606,10 +1608,16 @@ class AuraProIOSApp(App):
         col = BoxLayout(orientation="vertical")
         col.add_widget(lbl(nm, 16, GREEN if on else WHITE))
         col.add_widget(lbl(artist, 13, MUTED))
+        up = Icon("up", color=MUTED, size_hint_x=None, width=dp(36))
+        up.bind(on_release=lambda *_, i=i: self.move(i, -1))
+        down = Icon("down", color=MUTED, size_hint_x=None, width=dp(36))
+        down.bind(on_release=lambda *_, i=i: self.move(i, 1))
         x = Icon("x", color=MUTED, size_hint_x=None, width=dp(36))
         x.bind(on_release=lambda *_, i=i: self.remove(i))
         row.add_widget(art)
         row.add_widget(col)
+        row.add_widget(up)
+        row.add_widget(down)
         row.add_widget(x)
         row.bind(on_release=lambda *_, i=i: self.play(i))
         return row
@@ -1747,6 +1755,20 @@ class AuraProIOSApp(App):
                 self.cur -= 1
             self.removed.add(os.path.normpath(self.songs[i]))
             self.songs.pop(i)
+        self.save_lib()
+        self.refresh()
+        self.sync_ui()
+
+    def move(self, i, delta):
+        j = i + delta
+        if not (0 <= i < len(self.songs) and 0 <= j < len(self.songs)):
+            return
+        with self.lock:
+            self.songs[i], self.songs[j] = self.songs[j], self.songs[i]
+            if self.cur == i:
+                self.cur = j
+            elif self.cur == j:
+                self.cur = i
         self.save_lib()
         self.refresh()
         self.sync_ui()
