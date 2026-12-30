@@ -2253,7 +2253,8 @@ class AuraProIOSApp(App):
         if not getattr(self, "native", None):
             return
         tracks = []
-        for path in self.queue_paths():
+        queue = getattr(self, "queue", None)
+        for path in (queue["songs"] if queue else None) or self.songs:
             t, a, c = self.info(path)
             tracks.append({"id": path, "file": self._audio_path(path), "title": t, "artist": a, "cover": c or ""})
         if tracks != self._native_playlist:
