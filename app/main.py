@@ -48,6 +48,7 @@ from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.image import Image as KImage
 from kivy.uix.label import Label
+from kivy.uix.modalview import ModalView
 from kivy.uix.popup import Popup
 from kivy.uix.screenmanager import Screen, ScreenManager, SlideTransition
 from kivy.uix.scrollview import ScrollView
@@ -61,8 +62,8 @@ def hexc(h):
     return tuple(int(h[i:i + 2], 16) / 255.0 for i in (1, 3, 5)) + (1,)
 
 
-BG, ELEV, CARD = hexc("#121212"), hexc("#181818"), hexc("#282828")
-WHITE, MUTED, GREEN = (1, 1, 1, 1), hexc("#b3b3b3"), hexc("#1db954")
+BG, ELEV, CARD = hexc("#000000"), hexc("#1c1c1e"), hexc("#2c2c2e")
+WHITE, MUTED, GREEN = (1, 1, 1, 1), hexc("#8e8e93"), hexc("#fa2d48")  # GREEN is now the iOS accent
 CLEAR = (0, 0, 0, 0)
 EXTS = ("*.mp3", "*.ogg", "*.wav", "*.flac", "*.m4a", "*.aac", "*.opus", "*.mp4", "*.aiff", "*.aif", "*.caf", "*.m4b", "*.mp2")
 IMG_EXTS = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif")
@@ -1139,6 +1140,26 @@ class TapCard(ButtonBehavior, Card):
     pass
 
 
+class IOSButton(Button):
+    """Rounded, flat iOS-style button."""
+
+    def __init__(self, **kw):
+        fill = kw.pop("background_color", CARD)
+        radius = kw.pop("radius", dp(12))
+        kw.update(background_normal="", background_down="", background_color=CLEAR)
+        super().__init__(**kw)
+        with self.canvas.before:
+            self._fill = Color(*fill)
+            self._r = RoundedRectangle(pos=self.pos, size=self.size, radius=[radius])
+        self.bind(pos=self._u, size=self._u)
+
+    def _u(self, *a):
+        self._r.pos, self._r.size = self.pos, self.size
+
+    def set_fill(self, rgba):
+        self._fill.rgba = rgba
+
+
 class ArtBox(Label):
     bg = ListProperty([0.3, 0.3, 0.3, 1])
     tex = ObjectProperty(None, allownone=True)
@@ -1147,7 +1168,7 @@ class ArtBox(Label):
         super().__init__(**kw)
         with self.canvas.before:
             self._c = Color(*self.bg)
-            self._r = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(4)])
+            self._r = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(8)])
             self._ic = Color(1, 1, 1, 0)
             self._ir = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._u, size=self._u, bg=self._u, tex=self._u)
@@ -1227,6 +1248,11 @@ class Icon(ButtonBehavior, Widget):
                 Line(points=[cx - t, cy + t, cx + t, cy - t], width=w)
             elif k == "down":
                 Line(points=[cx - s, cy + s * 0.35, cx, cy - s * 0.35, cx + s, cy + s * 0.35], width=dp(2.2))
+            elif k == "up":
+                Line(points=[cx - s, cy - s * 0.35, cx, cy + s * 0.35, cx + s, cy - s * 0.35], width=dp(2))
+            elif k == "dots":
+                for dx in (-s * 0.8, 0, s * 0.8):
+                    Ellipse(pos=(cx + dx - dp(2), cy - dp(2)), size=(dp(4), dp(4)))
             elif k == "more":
                 for dy in (-s * 0.8, 0, s * 0.8):
                     Ellipse(pos=(cx - dp(2.2), cy + dy - dp(2.2)), size=(dp(4.4), dp(4.4)))
@@ -1358,6 +1384,10 @@ class AuraProIOSApp(App):
         Window.clearcolor = BG
         self.songs, self.cur = [], -1
         self.meta = {}
+        self.folders = []
+        self.tab, self.editing = "songs", False
+        self.open_folder = None  # folder on screen
+        self.queue = None        # folder being played (None = all songs)
         self.removed = set()
         self._img_cb = None
         self.sound, self.paused = None, False
@@ -1545,22 +1575,32 @@ class AuraProIOSApp(App):
     # ----- Library screen -----
     def build_library(self):
         box = BoxLayout(orientation="vertical", padding=(dp(16), dp(54), dp(16), dp(30)), spacing=dp(6))
-        head = BoxLayout(size_hint_y=None, height=dp(52))
-        head.add_widget(KImage(texture=logo_tex(), size_hint_x=None, width=dp(44)))
-        titles = BoxLayout(orientation="vertical", padding=(dp(10), dp(6), 0, dp(6)))
-        titles.add_widget(lbl("Aura Pro", 20, WHITE, True))
-        titles.add_widget(lbl("Music Player by Bytestorm", 11, MUTED))
-        head.add_widget(titles)
-        plus = Icon("plus", size_hint_x=None, width=dp(46))
+        nav = BoxLayout(size_hint_y=None, height=dp(36))
+        self.back_btn = self.text_btn("", self.close_folder, "left")
+        self.edit_btn = self.text_btn("Edit", self.toggle_edit, "right")
+        plus = Icon("plus", color=GREEN, size_hint_x=None, width=dp(40))
         plus.bind(on_release=lambda *_: self.add_music())
-        head.add_widget(plus)
-        box.add_widget(head)
+        for w in (self.back_btn, Widget(), self.edit_btn, plus):
+            nav.add_widget(w)
+        box.add_widget(nav)
 
-        self.count_lbl = lbl("No songs yet. Tap + to add music", 13, MUTED, size_hint_y=None, height=dp(22))
+        self.head_lbl = lbl("Library", 32, WHITE, True, size_hint_y=None, height=dp(44))
+        box.add_widget(self.head_lbl)
+
+        seg = Card(size_hint_y=None, height=dp(36), padding=dp(2), bg=ELEV, radius=dp(10))
+        self.seg = {}
+        for key, text in (("songs", "Songs"), ("folders", "Folders")):
+            b = IOSButton(text=text, bold=True, font_size=sp(14), radius=dp(8))
+            b.bind(on_release=lambda *_, k=key: self.set_tab(k))
+            self.seg[key] = b
+            seg.add_widget(b)
+        box.add_widget(seg)
+
+        self.count_lbl = lbl("", 13, MUTED, size_hint_y=None, height=dp(22))
         box.add_widget(self.count_lbl)
 
         self.list_scroll = ScrollView()
-        self.grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(2))
+        self.grid = GridLayout(cols=1, size_hint_y=None, spacing=0)
         self.grid.bind(minimum_height=self.grid.setter("height"))
         self.list_scroll.add_widget(self.grid)
         box.add_widget(self.list_scroll)
@@ -1569,7 +1609,7 @@ class AuraProIOSApp(App):
         box.add_widget(self.status)
 
         self.mini = TapCard(orientation="vertical", size_hint_y=None, height=0, opacity=0,
-                            bg=CARD, radius=dp(8), disabled=True)
+                            bg=ELEV, radius=dp(16), disabled=True)
         row = BoxLayout(padding=(dp(8), dp(8)), spacing=dp(10))
         self.mini_art = ArtBox(text="", bold=True, font_size=sp(18), size_hint_x=None, width=dp(48))
         col = BoxLayout(orientation="vertical")
@@ -1595,31 +1635,214 @@ class AuraProIOSApp(App):
         else:
             self.mini.height, self.mini.opacity, self.mini.disabled = 0, 0, True
 
+    def text_btn(self, text, cb, align):
+        b = IOSButton(text=text, color=GREEN, font_size=sp(16), background_color=CLEAR,
+                      size_hint_x=None, width=dp(84), halign=align, valign="middle")
+        b.bind(size=lambda w, v: setattr(w, "text_size", v), on_release=lambda *_: cb())
+        return b
+
     def make_row(self, i, path):
         nm, artist, cover = self.info(path)
         tex = tex_of(cover)
-        on = (i == self.cur)
-        row = TapCard(orientation="horizontal", size_hint_y=None, height=dp(64),
-                      spacing=dp(12), padding=(0, dp(6)), bg=CLEAR, radius=dp(6))
+        row = TapCard(size_hint_y=None, height=dp(62), spacing=dp(12), padding=(0, dp(7)),
+                      bg=CLEAR, radius=dp(8))
         art = ArtBox(text="" if tex else (nm[:1].upper() or "?"), bold=True, font_size=sp(20),
-                     bg=art_color(nm), tex=tex, size_hint_x=None, width=dp(52))
+                     bg=art_color(nm), tex=tex, size_hint_x=None, width=dp(48))
         col = BoxLayout(orientation="vertical")
-        col.add_widget(lbl(nm, 16, GREEN if on else WHITE))
+        col.add_widget(lbl(nm, 16, GREEN if i == self.cur else WHITE))
         col.add_widget(lbl(artist, 13, MUTED))
-        x = Icon("x", color=MUTED, size_hint_x=None, width=dp(36))
-        x.bind(on_release=lambda *_, i=i: self.remove(i))
         row.add_widget(art)
         row.add_widget(col)
-        row.add_widget(x)
-        row.bind(on_release=lambda *_, i=i: self.play(i))
+
+        def icon(kind, cb, color=GREEN):
+            w = Icon(kind, color=color, size_hint_x=None, width=dp(36))
+            w.bind(on_release=lambda *_: cb())
+            row.add_widget(w)
+
+        if self.editing:
+            icon("up", lambda: self.move(path, -1))
+            icon("down", lambda: self.move(path, 1))
+            if self.open_folder:
+                icon("x", lambda: self.remove_from_folder(path), MUTED)
+            else:
+                icon("x", lambda: self.remove(self.songs.index(path)), MUTED)
+        else:
+            icon("dots", lambda: self.song_menu(path), MUTED)
+            row.bind(on_release=lambda *_: self.play_from(path))
+        with row.canvas.after:
+            Color(1, 1, 1, 0.1)
+            line = Rectangle()
+        row.bind(pos=lambda w, v: (setattr(line, "pos", (w.x + dp(60), w.y)),
+                                   setattr(line, "size", (w.width - dp(60), 1))))
         return row
+
+    def plain_row(self, text, cb, color=GREEN):
+        b = IOSButton(text=text, color=color, font_size=sp(16), background_color=ELEV,
+                      size_hint_y=None, height=dp(46))
+        b.bind(on_release=lambda *_: cb())
+        return b
+
+    def folder_tile(self, folder):
+        tile = TapCard(orientation="vertical", size_hint_y=None, height=dp(180),
+                       padding=dp(10), spacing=dp(2), bg=ELEV, radius=dp(16))
+        name = folder["name"] if folder else "New Folder"
+        tex = tex_of(self.info(folder["songs"][0])[2]) if folder and folder["songs"] else None
+        tile.add_widget(ArtBox(text="" if tex else ("+" if not folder else name[:1].upper()),
+                               font_size=sp(40), bold=True, tex=tex,
+                               bg=art_color(name) if folder else CARD))
+        tile.add_widget(lbl(name, 15, WHITE, True, size_hint_y=None, height=dp(24)))
+        n = len(folder["songs"]) if folder else 0
+        tile.add_widget(lbl("%d song%s" % (n, "" if n == 1 else "s") if folder else "Create", 12, MUTED,
+                            size_hint_y=None, height=dp(18)))
+        tile.bind(on_release=lambda *_: self.enter_folder(folder) if folder else self.ask_name())
+        return tile
 
     def refresh(self):
         self.grid.clear_widgets()
-        for i, p in enumerate(self.songs):
-            self.grid.add_widget(self.make_row(i, p))
-        n = len(self.songs)
-        self.count_lbl.text = ("%d song%s" % (n, "" if n == 1 else "s")) if n else "No songs yet. Tap + to add music"
+        folder = self.open_folder
+        tiles = self.tab == "folders" and not folder
+        self.grid.cols = 2 if tiles else 1
+        self.grid.spacing = dp(12) if tiles else 0
+        self.head_lbl.text = folder["name"] if folder else "Library"
+        self.back_btn.text = "\u2039 Folders" if folder else ""
+        self.back_btn.disabled = not folder
+        self.edit_btn.text = "" if tiles else ("Done" if self.editing else "Edit")
+        self.edit_btn.disabled = tiles
+        for key, b in self.seg.items():
+            b.set_fill(CARD if key == self.tab else CLEAR)
+        if tiles:
+            self.grid.add_widget(self.folder_tile(None))
+            for f in self.folders:
+                self.grid.add_widget(self.folder_tile(f))
+            self.count_lbl.text = "%d folder%s" % (len(self.folders), "" if len(self.folders) == 1 else "s")
+            return
+        paths = folder["songs"] if folder else self.songs
+        if folder:
+            self.grid.add_widget(self.plain_row("Add Songs", self.add_songs_menu))
+        for p in paths:
+            self.grid.add_widget(self.make_row(self.songs.index(p), p))
+        if folder and self.editing:
+            self.grid.add_widget(self.plain_row("Rename Folder", lambda: self.ask_name(folder)))
+            self.grid.add_widget(self.plain_row("Delete Folder", self.delete_folder))
+        n = len(paths)
+        self.count_lbl.text = ("%d song%s" % (n, "" if n == 1 else "s")) if n else (
+            "This folder is empty" if folder else "No songs yet. Tap + to add music")
+
+    def set_tab(self, tab):
+        self.tab, self.open_folder, self.editing = tab, None, False
+        self.refresh()
+
+    def enter_folder(self, folder):
+        self.open_folder, self.editing = folder, False
+        self.refresh()
+
+    def close_folder(self):
+        self.set_tab("folders")
+
+    def toggle_edit(self):
+        self.editing = not self.editing
+        self.refresh()
+
+    def play_from(self, path):
+        self.queue = self.open_folder
+        self.play(self.songs.index(path))
+
+    def queue_paths(self):
+        return (self.queue["songs"] if self.queue else None) or self.songs
+
+    def move(self, path, d):
+        seq = self.open_folder["songs"] if self.open_folder else self.songs
+        i = seq.index(path)
+        j = i + d
+        if not 0 <= j < len(seq):
+            return
+        with self.lock:
+            current = self._current_path()
+            seq[i], seq[j] = seq[j], seq[i]
+            if current:
+                self.cur = self.songs.index(current)
+        self.save_lib()
+        self.refresh()
+
+    def add_to_folder(self, folder, path):
+        if path not in folder["songs"]:
+            folder["songs"].append(path)
+            self.save_lib()
+        self.refresh()
+
+    def remove_from_folder(self, path):
+        folder = self.open_folder
+        folder["songs"].remove(path)
+        if self.queue is folder and path == self._current_path():
+            self.queue = None
+        self.save_lib()
+        self.refresh()
+
+    def delete_folder(self):
+        if self.queue is self.open_folder:
+            self.queue = None
+        self.folders = [f for f in self.folders if f is not self.open_folder]
+        self.save_lib()
+        self.close_folder()
+
+    def sheet(self, title, actions, extra=None, anchor="bottom"):
+        """iOS-style action sheet. actions = [(text, callback)]."""
+        view = ModalView(size_hint=(1, 1), background="", background_color=CLEAR)
+        wrap = AnchorLayout(anchor_y=anchor, padding=(dp(10), dp(54), dp(10), dp(30)))
+        body = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8))
+        body.bind(minimum_height=body.setter("height"))
+        body.add_widget(lbl(title, 14, MUTED, True, halign="center", size_hint_y=None, height=dp(30)))
+        if extra:
+            body.add_widget(extra)
+        items = GridLayout(cols=1, size_hint_y=None, spacing=dp(2))
+        items.bind(minimum_height=items.setter("height"))
+        for text, cb in actions:
+            items.add_widget(self.plain_row(text, lambda cb=cb: (view.dismiss(), cb()), WHITE))
+        scroll = ScrollView(size_hint_y=None, height=min(len(actions), 7) * dp(48))
+        scroll.add_widget(items)
+        body.add_widget(scroll)
+        body.add_widget(self.plain_row("Cancel", view.dismiss))
+        wrap.add_widget(body)
+        view.add_widget(wrap)
+        view.open()
+        return view
+
+    def song_menu(self, path):
+        def pick_folder():
+            actions = [(f["name"], lambda f=f: self.add_to_folder(f, path)) for f in self.folders]
+            actions.append(("New Folder", lambda: self.ask_name(first=path)))
+            self.sheet("Add to Folder", actions)
+
+        actions = [("Add to Folder", pick_folder)]
+        if self.open_folder:
+            actions.append(("Remove from Folder", lambda: self.remove_from_folder(path)))
+        actions.append(("Delete from Library", lambda: self.remove(self.songs.index(path))))
+        self.sheet(self.info(path)[0], actions)
+
+    def add_songs_menu(self):
+        folder = self.open_folder
+        actions = [(self.info(p)[0], lambda p=p: self.add_to_folder(folder, p))
+                   for p in self.songs if p not in folder["songs"]]
+        actions.append(("Import from Files", self.add_music))
+        self.sheet("Add Songs", actions)
+
+    def ask_name(self, folder=None, first=None):
+        field = multilang_input(TextInput(
+            text=folder["name"] if folder else "", hint_text="Folder name", multiline=False,
+            size_hint_y=None, height=dp(48), font_size=sp(16), padding=(dp(12), dp(13)),
+            background_normal="", background_active="", background_color=CARD,
+            foreground_color=WHITE, hint_text_color=MUTED, cursor_color=GREEN))
+
+        def save():
+            name = field.text.strip() or "New Folder"
+            if folder:
+                folder["name"] = name
+            else:
+                self.folders.append({"name": name, "songs": [first] if first else []})
+            self.save_lib()
+            self.refresh()
+
+        self.sheet("Rename Folder" if folder else "New Folder", [("Save", save)], field, "top")
 
     # ----- Now Playing screen -----
     def build_player(self):
@@ -1700,7 +1923,9 @@ class AuraProIOSApp(App):
                     v["cover"] = self.enc(v["cover"])
                 meta[self.enc(k)] = v
             data = {"songs": [self.enc(p) for p in self.songs], "meta": meta,
-                    "removed": [self.enc(p) for p in self.removed]}
+                    "removed": [self.enc(p) for p in self.removed],
+                    "folders": [{"name": f["name"], "songs": [self.enc(p) for p in f["songs"]]}
+                                for f in self.folders]}
             tmp = self.lib_path() + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f)
@@ -1718,6 +1943,9 @@ class AuraProIOSApp(App):
                 data = {"songs": data, "meta": {}}
             songs = [self.dec(p) for p in data.get("songs", [])]
             self.songs = [p for p in songs if os.path.exists(p)]
+            self.folders = [{"name": f["name"],
+                             "songs": [p for p in map(self.dec, f["songs"]) if p in self.songs]}
+                            for f in data.get("folders", [])]
             self.meta = {}
             for k, v in (data.get("meta") or {}).items():
                 v = dict(v)
@@ -1728,7 +1956,7 @@ class AuraProIOSApp(App):
                 self.meta[self.dec(k)] = v
             self.removed = set(os.path.normpath(self.dec(p)) for p in data.get("removed", []))
         except Exception:
-            self.songs, self.meta = [], {}
+            self.songs, self.meta, self.folders = [], {}, []
 
     def info(self, path):
         m = self.meta.get(path, {})
@@ -1746,7 +1974,10 @@ class AuraProIOSApp(App):
             elif i < self.cur:
                 self.cur -= 1
             self.removed.add(os.path.normpath(self.songs[i]))
-            self.songs.pop(i)
+            path = self.songs.pop(i)
+            for f in self.folders:
+                if path in f["songs"]:
+                    f["songs"].remove(path)
         self.save_lib()
         self.refresh()
         self.sync_ui()
@@ -1779,10 +2010,11 @@ class AuraProIOSApp(App):
         l = Label(text=msg, font_size=sp(14), halign="center", valign="middle")
         l.bind(size=lambda w, s: setattr(w, "text_size", s))
         box.add_widget(l)
-        b = Button(text="OK", size_hint_y=None, height=dp(48), bold=True, background_normal="",
-                   background_down="", background_color=GREEN, color=BG)
+        b = IOSButton(text="OK", size_hint_y=None, height=dp(48), bold=True, background_normal="",
+                   background_down="", background_color=GREEN, color=WHITE)
         box.add_widget(b)
-        pop = Popup(title="Add music", content=box, size_hint=(0.92, 0.55))
+        pop = Popup(title="Add music", content=box, size_hint=(0.92, 0.55),
+                    background="", background_color=ELEV, separator_color=GREEN)
         b.bind(on_release=lambda *_: pop.dismiss())
         pop.open()
 
@@ -1793,7 +2025,8 @@ class AuraProIOSApp(App):
         box = BoxLayout(orientation="vertical", spacing=dp(6))
         box.add_widget(fc)
         row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(6))
-        pop = Popup(title="Choose picture" if image else "Choose music", content=box, size_hint=(0.96, 0.9))
+        pop = Popup(title="Choose picture" if image else "Choose music", content=box, size_hint=(0.96, 0.9),
+                    background="", background_color=ELEV, separator_color=GREEN)
 
         def confirm():
             if fc.selection:
@@ -1810,8 +2043,8 @@ class AuraProIOSApp(App):
                     self.picked(copied)
             pop.dismiss()
 
-        for text, cb, bg, fg in (("Cancel", pop.dismiss, CARD, WHITE), ("Use" if image else "Add", confirm, GREEN, BG)):
-            b = Button(text=text, bold=True, background_normal="", background_down="",
+        for text, cb, bg, fg in (("Cancel", pop.dismiss, CARD, WHITE), ("Use" if image else "Add", confirm, GREEN, WHITE)):
+            b = IOSButton(text=text, bold=True, background_normal="", background_down="",
                        background_color=bg, color=fg)
             b.bind(on_release=lambda *_, cb=cb: cb())
             row.add_widget(b)
@@ -1870,6 +2103,8 @@ class AuraProIOSApp(App):
                 self.removed.discard(os.path.normpath(p))
             if p and p not in self.songs:
                 self.songs.append(p)
+            if p and self.open_folder and p not in self.open_folder["songs"]:
+                self.open_folder["songs"].append(p)
         self.save_lib()
         self.refresh()
         if self.cur < 0 and self.songs:
@@ -1901,7 +2136,7 @@ class AuraProIOSApp(App):
         default_name = os.path.splitext(os.path.basename(path))[0]
 
         def mk(text, cb, bg=CARD, fg=WHITE):
-            b = Button(text=text, bold=True, background_normal="", background_down="",
+            b = IOSButton(text=text, bold=True, background_normal="", background_down="",
                        background_color=bg, color=fg)
             b.bind(on_release=lambda *_: cb())
             return b
@@ -1973,7 +2208,7 @@ class AuraProIOSApp(App):
 
         row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(8))
         row.add_widget(mk("Cancel", pop.dismiss))
-        row.add_widget(mk("Save", save, GREEN, BG))
+        row.add_widget(mk("Save", save, GREEN, WHITE))
         box.add_widget(row)
         pop.open()
 
@@ -2018,7 +2253,7 @@ class AuraProIOSApp(App):
         if not getattr(self, "native", None):
             return
         tracks = []
-        for path in self.songs:
+        for path in self.queue_paths():
             t, a, c = self.info(path)
             tracks.append({"id": path, "file": self._audio_path(path), "title": t, "artist": a, "cover": c or ""})
         if tracks != self._native_playlist:
@@ -2107,6 +2342,8 @@ class AuraProIOSApp(App):
         return None, errs
 
     def play_audio(self, i):
+        if self.queue and 0 <= i < len(self.songs) and self.songs[i] not in self.queue["songs"]:
+            self.queue = None
         if self.native:
             if not 0 <= i < len(self.songs):
                 return False
@@ -2168,15 +2405,16 @@ class AuraProIOSApp(App):
         with self.lock:
             if not self.songs:
                 return False
-            n = len(self.songs)
+            q = [self.songs.index(p) for p in self.queue_paths()]
+            n = len(q)
             if self.shuffle_on:
-                order = [i for i in range(n) if i != self.cur]
+                order = [i for i in q if i != self.cur]
                 random.shuffle(order)
-                if 0 <= self.cur < n:
+                if self.cur in q:
                     order.append(self.cur)
             else:
-                first = self.cur + d if self.cur >= 0 else (0 if d > 0 else n - 1)
-                order = [(first + j * d) % n for j in range(n)]
+                first = q.index(self.cur) + d if self.cur in q else (0 if d > 0 else n - 1)
+                order = [q[(first + j * d) % n] for j in range(n)]
             for i in order:
                 if self.play_audio(i):
                     return True
